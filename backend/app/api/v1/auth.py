@@ -2,9 +2,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from db.connection import get_db_session
+from backend.app.core.deps import get_current_user
 from backend.app.core.security import verify_password, get_password_hash, create_access_token
 from backend.app.models.user import User
-from backend.app.schemas.auth import UserCreate, UserLogin, TokenResponse
+from backend.app.schemas.auth import (
+    AiProcessingConsentResponse,
+    AiProcessingConsentUpdate,
+    UserCreate,
+    UserLogin,
+    TokenResponse,
+)
 
 router = APIRouter(prefix="/auth", tags=["Autenticación"])
 
@@ -88,4 +95,17 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db_sessio
         token_type="bearer",
         expires_in=60 * 24 * 7,
         user=user
+    )
+
+
+@router.post("/consent", response_model=AiProcessingConsentResponse)
+async def update_ai_processing_consent(
+    request: AiProcessingConsentUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    current_user.consent_ai_processing = request.consent_ai_processing
+    await db.commit()
+    return AiProcessingConsentResponse(
+        consent_ai_processing=current_user.consent_ai_processing,
     )

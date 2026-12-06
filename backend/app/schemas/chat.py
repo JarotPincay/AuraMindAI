@@ -18,6 +18,7 @@ class EvidenceCitation(BaseModel):
 class ChatMessageRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: UUID | None = None
+    external_ai_consent: bool = False
 
 
 class ChatMessageResponse(BaseModel):

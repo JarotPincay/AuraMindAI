@@ -264,6 +264,34 @@ async def chat(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
+    if settings.LLM_PROVIDER == "litellm":
+        if not settings.LLM_EXTERNAL_DATA_APPROVED:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "external_processing_disabled",
+                    "message": (
+                        "El procesamiento externo está deshabilitado en el "
+                        "backend. El administrador debe revisar la privacidad "
+                        "antes de habilitarlo."
+                    ),
+                },
+            )
+        if (
+            not request.external_ai_consent
+            or not current_user.consent_ai_processing
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "external_ai_consent_required",
+                    "message": (
+                        "Se requiere consentimiento explícito para enviar este "
+                        "mensaje a Google Gemini."
+                    ),
+                },
+            )
+
     conversation = None
     if request.conversation_id is not None:
         result = await db.execute(

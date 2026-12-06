@@ -14,12 +14,20 @@ class UserCreate(UserBase):
     password: str = Field(..., min_length=8)
     consent_health_data: bool = True
     consent_professional_sharing: bool = False
-    consent_ai_processing: bool = True
+    consent_ai_processing: bool = False
 
 
 class UserLogin(BaseModel):
     email: EmailStr
     password: str
+
+
+class AiProcessingConsentUpdate(BaseModel):
+    consent_ai_processing: bool
+
+
+class AiProcessingConsentResponse(BaseModel):
+    consent_ai_processing: bool
 
 
 class UserResponse(UserBase):

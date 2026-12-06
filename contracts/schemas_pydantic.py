@@ -16,7 +16,7 @@ class UserCreate(UserBase):
     password: str = Field(..., min_length=8)
     consent_health_data: bool = True
     consent_professional_sharing: bool = False
-    consent_ai_processing: bool = True
+    consent_ai_processing: bool = False
 
 class UserResponse(UserBase):
     model_config = ConfigDict(from_attributes=True)

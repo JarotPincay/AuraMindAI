@@ -54,6 +54,9 @@ paths:
                 consent_health_data:
                   type: boolean
                   default: true
+                consent_ai_processing:
+                  type: boolean
+                  default: false
       responses:
         '201':
           description: Usuario registrado exitosamente
@@ -81,6 +84,36 @@ paths:
           description: Token de acceso emitido
         '401':
           description: Credenciales inválidas
+
+  /api/v1/auth/consent:
+    post:
+      summary: Aceptar o revocar el consentimiento de procesamiento por IA
+      description: Requiere autenticación. La persona usuaria puede volver a confirmar el consentimiento al iniciar otra sesión en la app.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [consent_ai_processing]
+              properties:
+                consent_ai_processing:
+                  type: boolean
+      responses:
+        '200':
+          description: Estado de consentimiento actualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [consent_ai_processing]
+                properties:
+                  consent_ai_processing:
+                    type: boolean
+        '401':
+          description: Token ausente o inválido
 
   /api/v1/vitals:
     get:
@@ -123,6 +156,72 @@ paths:
         '422':
           description: Formato o valor inválido
 
+  /api/v1/expenses:
+    get:
+      summary: Listar gastos del usuario autenticado
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: category
+          in: query
+          schema:
+            type: string
+            enum: [alimentos, transporte, salud, ocio, vivienda, servicios, general]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Lista paginada de gastos
+        '401':
+          description: Token ausente o inválido
+    post:
+      summary: Registrar un gasto
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount:
+                  type: number
+                  exclusiveMinimum: 0
+                currency:
+                  type: string
+                  minLength: 3
+                  maxLength: 3
+                  default: USD
+                category:
+                  type: string
+                  enum: [alimentos, transporte, salud, ocio, vivienda, servicios, general]
+                  default: general
+                description:
+                  type: string
+                expense_date:
+                  type: string
+                  format: date
+      responses:
+        '201':
+          description: Gasto registrado
+        '401':
+          description: Token ausente o inválido
+        '422':
+          description: Datos del gasto inválidos
+
   /api/v1/chat:
     post:
       summary: Enviar mensaje al Agente Director
@@ -141,11 +240,147 @@ paths:
                 conversation_id:
                   type: string
                   format: uuid
+                external_ai_consent:
+                  type: boolean
+                  default: false
+                  description: Consentimiento explícito para procesar este mensaje con un proveedor externo.
       responses:
         '200':
-          description: Respuesta generada por el agente especialista
+          description: Respuesta del chat con citas de evidencia RAG cuando están disponibles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessageResponse'
+        '401':
+          description: Token ausente o inválido
+        '404':
+          description: Conversación no encontrada para el usuario autenticado
+        '403':
+          description: Falta el consentimiento explícito para enviar el mensaje a un proveedor externo
         '429':
-          description: Cuota temporalmente agotada (reintentar)
+          description: Cuota temporal agotada en los proveedores configurados
+        '503':
+          description: Procesamiento externo deshabilitado o gateway LLM no disponible
+
+  /api/v1/chat/live-session:
+    post:
+      summary: Emitir credenciales efímeras para una sesión de Gemini Live
+      description: Requiere autenticación, consentimiento de audio y aprobación global de procesamiento externo.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [external_audio_consent]
+              properties:
+                external_audio_consent:
+                  type: boolean
+                  const: true
+      responses:
+        '200':
+          description: Token de un solo uso, limitado al modelo y a la configuración de voz.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, model, system_instruction, expires_at]
+                properties:
+                  access_token:
+                    type: string
+                  model:
+                    type: string
+                  system_instruction:
+                    type: string
+                  expires_at:
+                    type: string
+                    format: date-time
+        '401':
+          description: Token ausente o inválido
+        '403':
+          description: Falta consentimiento o la aprobación externa está deshabilitada
+        '503':
+          description: Gemini Live no está configurado o no puede preparar la sesión
+
+  /api/v1/chat/live-safety:
+    post:
+      summary: Revisar una transcripción de voz para señales de emergencia
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message]
+              properties:
+                message:
+                  type: string
+                  maxLength: 4000
+      responses:
+        '200':
+          description: Resultado de la revisión de seguridad.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [emergency]
+                properties:
+                  emergency:
+                    type: boolean
+                  reply:
+                    type: string
+        '401':
+          description: Token ausente o inválido
+
+  /api/v1/chat/live-turn:
+    post:
+      summary: Guardar una transcripción y la respuesta de Gemini Live
+      description: Guarda solo texto. Si el mensaje se clasifica como emergencia, sustituye la respuesta de Gemini por la respuesta segura de AuraMind.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [message, reply]
+              properties:
+                message:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+                reply:
+                  type: string
+                  minLength: 1
+                  maxLength: 4000
+                conversation_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: Turno guardado o reemplazado por la ruta de emergencia.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [conversation_id, emergency, reply]
+                properties:
+                  conversation_id:
+                    type: string
+                    format: uuid
+                  emergency:
+                    type: boolean
+                  reply:
+                    type: string
+        '401':
+          description: Token ausente o inválido
+        '404':
+          description: Conversación no encontrada para el usuario autenticado
 
   /api/v1/reports/{token}:
     get:
@@ -166,6 +401,46 @@ paths:
           description: Enlace expirado o límite de accesos superado
 
 components:
+  schemas:
+    ChatMessageResponse:
+      type: object
+      required: [conversation_id, active_agent, reply]
+      properties:
+        conversation_id:
+          type: string
+          format: uuid
+        active_agent:
+          type: string
+          enum: [director, health, wellness_rag, music, emergency]
+        reply:
+          type: string
+        evidence:
+          type: array
+          items:
+            $ref: '#/components/schemas/EvidenceCitation'
+    EvidenceCitation:
+      type: object
+      required: [source_id, title, url, license, section, pages, pdf_pages, translation_notice]
+      properties:
+        source_id:
+          type: string
+        title:
+          type: string
+        url:
+          type: string
+          format: uri
+        license:
+          type: string
+        section:
+          type: string
+        pages:
+          type: string
+          description: Paginación impresa de la edición original
+        pdf_pages:
+          type: string
+          description: Número de página física del PDF original
+        translation_notice:
+          type: string
   securitySchemes:
     BearerAuth:
       type: http
