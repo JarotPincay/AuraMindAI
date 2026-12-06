@@ -14,6 +14,7 @@ id_rsa*
 secrets/
 credentials.json
 firebase-adminsdk*.json
+.agents/cline_mcp_settings.json
 
 # ==========================================
 # Python / FastAPI
@@ -83,6 +84,8 @@ mobile/android/app/release/
 mobile/ios/.symlinks/
 mobile/ios/Pods/
 mobile/ios/Podfile.lock
+!mobile/lib/
+!mobile/lib/**
 
 # ==========================================
 # Web / Node.js

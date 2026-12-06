@@ -16,6 +16,7 @@ engine = create_async_engine(
     pool_timeout=30,  # Tolera latencia de reactivación (cold-start) de Neon
     connect_args={
         "statement_cache_size": 0,  # Obligatorio para PgBouncer/Neon Pooler
+        "ssl": "require",
     }
 )
 
@@ -41,7 +42,11 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
 
 async def check_db_health() -> dict:
     """Verifica conectividad y latencia contra la instancia de Neon."""
-    async with AsyncSessionLocal() as session:
-        result = await session.execute(text("SELECT 1;"))
-        row = result.scalar()
-        return {"connected": row == 1, "backend": "neon-postgresql"}
+    try:
+        async with AsyncSessionLocal() as session:
+            result = await session.execute(text("SELECT 1;"))
+            row = result.scalar()
+            return {"connected": row == 1, "backend": "neon-postgresql"}
+    except Exception as exc:
+        logger.error("Health check de base de datos falló: %s", exc)
+        return {"connected": False, "backend": "neon-postgresql"}

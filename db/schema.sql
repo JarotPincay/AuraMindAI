@@ -124,14 +124,47 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at ASC);
 
 -- 10. Base de Conocimiento RAG (OMS / Bibliografía con Licencia)
+CREATE TABLE IF NOT EXISTS knowledge_sources (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    source_key VARCHAR(120) UNIQUE NOT NULL,
+    title VARCHAR(500) NOT NULL,
+    organization VARCHAR(200) NOT NULL,
+    author VARCHAR(300) NOT NULL,
+    publication_year INTEGER NOT NULL,
+    canonical_url TEXT NOT NULL,
+    document_url TEXT NOT NULL,
+    license VARCHAR(200) NOT NULL,
+    license_url TEXT NOT NULL,
+    source_language VARCHAR(16) NOT NULL,
+    document_sha256 VARCHAR(64) NOT NULL,
+    approved_noncommercial BOOLEAN NOT NULL DEFAULT FALSE,
+    status VARCHAR(32) NOT NULL,
+    translation_notice TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     source_title TEXT NOT NULL,                  -- ej: "Guía OMS Manejo Estrés"
     license TEXT NOT NULL,                       -- ej: "CC BY-NC-SA 3.0 IGO", "Open Access"
     chunk_text TEXT NOT NULL,
-    embedding VECTOR(1536),
+    embedding VECTOR(1536),                      -- legado; se conserva en instalaciones previas
+    source_id UUID REFERENCES knowledge_sources(id) ON DELETE RESTRICT,
+    chunk_index INT,
+    source_section VARCHAR(300),
+    source_page_start INT,
+    source_page_end INT,
+    document_page_start INT,
+    document_page_end INT,
+    language VARCHAR(16) NOT NULL DEFAULT 'en',
+    is_adaptation BOOLEAN NOT NULL DEFAULT FALSE,
+    chunk_sha256 VARCHAR(64),
+    embedding_model VARCHAR(200),
+    embedding_1024 VECTOR(1024),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE UNIQUE INDEX IF NOT EXISTS uq_knowledge_source_chunk
+    ON knowledge_chunks(source_id, chunk_index);
 
 -- 11. Registro Inmutable de Auditoría Médica y Accesos
 CREATE TABLE IF NOT EXISTS audit_log (
