@@ -7,11 +7,13 @@ class AuthScreen extends StatefulWidget {
   const AuthScreen({
     required this.repository,
     required this.onAuthenticated,
+    this.onOpenSos,
     super.key,
   });
 
   final AuthRepository repository;
   final ValueChanged<AuthResult> onAuthenticated;
+  final VoidCallback? onOpenSos;
 
   @override
   State<AuthScreen> createState() => _AuthScreenState();
@@ -226,6 +228,18 @@ class _AuthScreenState extends State<AuthScreen> {
                             : 'Crear cuenta de prueba',
                       ),
                     ),
+                    if (widget.onOpenSos != null) ...[
+                      const SizedBox(height: 16),
+                      OutlinedButton.icon(
+                        onPressed: widget.onOpenSos,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: colors.error,
+                          side: BorderSide(color: colors.error),
+                        ),
+                        icon: const Icon(Icons.sos_rounded),
+                        label: const Text('Emergencia SOS (Sin conexión)'),
+                      ),
+                    ],
                   ],
                 ),
               ),

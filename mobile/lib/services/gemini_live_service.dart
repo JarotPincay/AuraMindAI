@@ -333,7 +333,7 @@ class GeminiLiveService implements GeminiLiveController {
     if (inputTranscription is Map<String, dynamic>) {
       final text = inputTranscription['text'];
       if (text is String && text.trim().isNotEmpty) {
-        _userTranscript = text.trim();
+        _userTranscript = mergeLiveTranscriptChunk(_userTranscript, text);
         _onTranscript?.call(_userTranscript);
         _startSafetyCheck(_userTranscript);
       }
@@ -590,3 +590,15 @@ Map<String, Object?> buildGeminiLiveAudioMessage(Uint8List pcmAudio) => {
     },
   },
 };
+
+String mergeLiveTranscriptChunk(String current, String incoming) {
+  final next = incoming.trim();
+  if (next.isEmpty) return current;
+  if (current.isEmpty) return next;
+  if (next.startsWith(current)) return next;
+  if (current.endsWith(next)) return current;
+  if (incoming.startsWith(RegExp(r'[\s.,!?;:]'))) {
+    return '$current$incoming'.trim();
+  }
+  return '$current $next';
+}

@@ -29,10 +29,31 @@ class ApiClient {
   final http.Client _client;
   final Duration timeout;
 
+  Future<Map<String, dynamic>> get(
+    String path, {
+    String? token,
+    Map<String, String>? query,
+    Duration? requestTimeout,
+  }) async {
+    var uri = _baseUri.resolve(path);
+    if (query != null && query.isNotEmpty) {
+      uri = uri.replace(queryParameters: {...uri.queryParameters, ...query});
+    }
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (token != null) 'Authorization': 'Bearer $token',
+    };
+    return _sendRequest(
+      () => _client.get(uri, headers: headers),
+      requestTimeout: requestTimeout,
+    );
+  }
+
   Future<Map<String, dynamic>> post(
     String path,
     Map<String, Object?> body, {
     String? token,
+    Duration? requestTimeout,
   }) async {
     final uri = _baseUri.resolve(path);
     final headers = <String, String>{
@@ -40,12 +61,31 @@ class ApiClient {
       'Content-Type': 'application/json',
       if (token != null) 'Authorization': 'Bearer $token',
     };
+    return _sendRequest(
+      () => _client.post(uri, headers: headers, body: jsonEncode(body)),
+      requestTimeout: requestTimeout,
+    );
+  }
 
+  /// Verifica conectividad y ayuda a despertar Render Free antes de sesiones Live.
+  Future<bool> pingHealth({
+    Duration requestTimeout = const Duration(seconds: 8),
+  }) async {
+    try {
+      final response = await get('/health', requestTimeout: requestTimeout);
+      return response['status'] == 'ok';
+    } on ApiException {
+      return false;
+    }
+  }
+
+  Future<Map<String, dynamic>> _sendRequest(
+    Future<http.Response> Function() requestFn, {
+    Duration? requestTimeout,
+  }) async {
     late final http.Response response;
     try {
-      response = await _client
-          .post(uri, headers: headers, body: jsonEncode(body))
-          .timeout(timeout);
+      response = await requestFn().timeout(requestTimeout ?? timeout);
     } on TimeoutException {
       throw const ApiException(
         'El servidor tarda en responder. Tu mensaje se conservó; verifica la '
@@ -93,7 +133,9 @@ class ApiClient {
         422 => 'Revisa los datos ingresados.',
         429 =>
           'Hay muchas solicitudes. Espera un momento e inténtalo de nuevo.',
-        503 => detailMessage ?? 'El servicio está iniciando o no disponible. Inténtalo más tarde.',
+        503 =>
+          detailMessage ??
+              'El servicio está iniciando o no disponible. Inténtalo más tarde.',
         _ =>
           detailMessage ??
               'No se pudo completar la solicitud (${response.statusCode}).',

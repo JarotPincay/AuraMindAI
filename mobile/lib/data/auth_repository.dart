@@ -8,11 +8,18 @@ abstract interface class TokenStore {
   Future<void> delete();
 }
 
-class SecureTokenStore implements TokenStore {
+abstract interface class ProfileNameStore {
+  Future<String?> readName();
+  Future<void> writeName(String name);
+  Future<void> deleteName();
+}
+
+class SecureTokenStore implements TokenStore, ProfileNameStore {
   SecureTokenStore({FlutterSecureStorage? storage})
     : _storage = storage ?? const FlutterSecureStorage();
 
   static const _tokenKey = 'auramind_access_token';
+  static const _nameKey = 'auramind_user_full_name';
   final FlutterSecureStorage _storage;
 
   @override
@@ -24,6 +31,16 @@ class SecureTokenStore implements TokenStore {
 
   @override
   Future<void> delete() => _storage.delete(key: _tokenKey);
+
+  @override
+  Future<String?> readName() => _storage.read(key: _nameKey);
+
+  @override
+  Future<void> writeName(String name) =>
+      _storage.write(key: _nameKey, value: name);
+
+  @override
+  Future<void> deleteName() => _storage.delete(key: _nameKey);
 }
 
 class AuthResult {
@@ -34,15 +51,23 @@ class AuthResult {
 }
 
 class AuthRepository {
-  AuthRepository({required this.api, required this.tokenStore});
+  AuthRepository({
+    required this.api,
+    required this.tokenStore,
+    ProfileNameStore? profileStore,
+  }) : _profileStore =
+           profileStore ??
+           (tokenStore is ProfileNameStore ? tokenStore as ProfileNameStore : null);
 
   final ApiClient api;
   final TokenStore tokenStore;
+  final ProfileNameStore? _profileStore;
 
   Future<AuthResult?> restoreSession() async {
     final token = await tokenStore.read();
     if (token == null || token.isEmpty) return null;
-    return AuthResult(token: token, fullName: '');
+    final storedName = await _profileStore?.readName() ?? '';
+    return AuthResult(token: token, fullName: storedName);
   }
 
   Future<AuthResult> login({
@@ -86,7 +111,10 @@ class AuthRepository {
     }
   }
 
-  Future<void> logout() => tokenStore.delete();
+  Future<void> logout() async {
+    await tokenStore.delete();
+    await _profileStore?.deleteName();
+  }
 
   Future<AuthResult> _saveSession(Map<String, dynamic> response) async {
     final token = response['access_token'];
@@ -101,6 +129,7 @@ class AuthRepository {
       throw const ApiException('El servidor devolvió un perfil inválido.');
     }
     await tokenStore.write(token);
+    await _profileStore?.writeName(fullName);
     return AuthResult(token: token, fullName: fullName);
   }
 }

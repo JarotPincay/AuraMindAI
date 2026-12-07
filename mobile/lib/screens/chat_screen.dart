@@ -4,14 +4,21 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
+import '../core/native_sos.dart';
 import '../data/api_client.dart';
 import '../data/auth_repository.dart';
 import '../data/chat_repository.dart';
+import '../data/expenses_repository.dart';
+import '../data/vitals_repository.dart';
 import '../models/evidence_citation.dart';
+import 'records_screen.dart';
+import 'sos_screen.dart';
 import 'wake_word_calibration_screen.dart';
 import '../services/voice_service.dart';
 import '../services/wake_word_service.dart';
 import '../services/gemini_live_service.dart';
+import '../services/location_sync_service.dart';
+import '../services/music_service.dart';
 import '../widgets/citation_card.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -23,6 +30,12 @@ class ChatScreen extends StatefulWidget {
     required this.wakeWord,
     required this.liveVoice,
     required this.onSessionExpired,
+    this.vitals,
+    this.expenses,
+    this.sosService,
+    this.sosStorage,
+    this.musicService,
+    this.locationSync,
     super.key,
   });
 
@@ -33,6 +46,12 @@ class ChatScreen extends StatefulWidget {
   final WakeWordController wakeWord;
   final GeminiLiveController liveVoice;
   final VoidCallback onSessionExpired;
+  final VitalsRepository? vitals;
+  final ExpensesRepository? expenses;
+  final INativeSosService? sosService;
+  final SosStorage? sosStorage;
+  final IMusicService? musicService;
+  final ILocationSyncService? locationSync;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
@@ -68,6 +87,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _isForeground = true;
   VoiceStatus _voiceStatus = VoiceStatus.idle;
   String _liveTranscript = '';
+  bool _emergencyDetected = false;
 
   @override
   void dispose() {
@@ -487,21 +507,58 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openWakeWordCalibration() async {
-    setState(() {
-      _voiceMode = false;
-      _liveConnected = false;
-      _liveTranscript = '';
-      _voiceError = null;
-    });
-    await widget.wakeWord.stop();
-    await widget.voice.stop();
-    await widget.liveVoice.close();
+    await _pauseAudioBeforeRoute();
     if (!mounted) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => const WakeWordCalibrationScreen(),
       ),
     );
+  }
+
+  Future<void> _openSos() async {
+    await _pauseAudioBeforeRoute();
+    if (!mounted) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => SosScreen(
+          sosService: widget.sosService,
+          storage: widget.sosStorage,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openRecords() async {
+    await _pauseAudioBeforeRoute();
+    if (!mounted) return;
+    final vitalsRepo =
+        widget.vitals ?? VitalsRepository(api: widget.authRepository.api);
+    final expensesRepo =
+        widget.expenses ?? ExpensesRepository(api: widget.authRepository.api);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => RecordsScreen(
+          token: widget.auth.token,
+          vitalsRepository: vitalsRepo,
+          expensesRepository: expensesRepo,
+          onSessionExpired: widget.onSessionExpired,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pauseAudioBeforeRoute() async {
+    setState(() {
+      _voiceMode = false;
+      _liveConnected = false;
+      _liveTranscript = '';
+      _voiceError = null;
+      _voiceStatus = VoiceStatus.idle;
+    });
+    await widget.wakeWord.stop();
+    await widget.voice.stop();
+    await widget.liveVoice.close();
   }
 
   void _handleVoiceError(String message) {
@@ -515,6 +572,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _messages.add(_ChatMessage(text: userMessage, isUser: true));
       _messages.add(_ChatMessage(text: result.reply, isUser: false));
       _liveTranscript = '';
+      if (result.emergency) _emergencyDetected = true;
     });
     _scrollToLatest();
     if (result.emergency) {
@@ -577,6 +635,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         backgroundColor: _voiceMode ? const Color(0xFF090719) : null,
         foregroundColor: _voiceMode ? Colors.white : null,
         actions: [
+          IconButton(
+            tooltip: 'Emergencia SOS',
+            onPressed: _openSos,
+            icon: Icon(Icons.sos_rounded, color: colors.error),
+          ),
+          IconButton(
+            tooltip: 'Calibrar “Victoria”',
+            onPressed: _isSending ? null : _openWakeWordCalibration,
+            icon: const Icon(Icons.tune_rounded),
+          ),
+          IconButton(
+            tooltip: 'Salud y gastos',
+            onPressed: _openRecords,
+            icon: const Icon(Icons.assignment_outlined),
+          ),
           IconButton(
             tooltip: 'Revocar consentimiento de IA',
             onPressed: _isSending ? null : _revokeExternalTextConsent,
@@ -690,6 +763,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         fontStyle: FontStyle.italic,
                       ),
                       textAlign: TextAlign.center,
+                    ),
+                  ],
+                  if (_emergencyDetected) ...[
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: _openSos,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: colors.error,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 24,
+                          vertical: 14,
+                        ),
+                      ),
+                      icon: const Icon(Icons.sos_rounded, size: 20),
+                      label: const Text(
+                        'Abrir SOS ahora',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
                     ),
                   ],
                   if (_voiceError != null) ...[
