@@ -42,6 +42,7 @@ class Settings(BaseSettings):
         validation_alias="OLLAMA_MODEL",
     )
     GEMINI_API_KEY: str = Field(default="", validation_alias="GEMINI_API_KEY")
+    YOUTUBE_API_KEY: str = Field(default="", validation_alias="YOUTUBE_API_KEY")
     GEMINI_LIVE_MODEL: str = Field(
         default="gemini-4-live",
         validation_alias="GEMINI_LIVE_MODEL",

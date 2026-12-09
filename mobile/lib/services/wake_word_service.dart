@@ -1,25 +1,4 @@
-import 'dart:async';
-
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:wakekit/wakekit.dart';
-
-enum WakeWordFailureReason { modelMissing, microphonePermissionDenied }
-
-class WakeWordUnavailableException implements Exception {
-  const WakeWordUnavailableException(this.reason);
-
-  final WakeWordFailureReason reason;
-
-  String get message => switch (reason) {
-    WakeWordFailureReason.modelMissing =>
-      'El modelo para activar “Victoria” aún no está instalado. Puedes tocar '
-          'el orb para hablar o cambiar a escritura.',
-    WakeWordFailureReason.microphonePermissionDenied =>
-      'Android no concedió el permiso del micrófono. Actívalo en los permisos '
-          'de AuraMind o cambia a escritura.',
-  };
-}
 
 abstract interface class WakeWordController {
   Future<void> start({
@@ -31,102 +10,38 @@ abstract interface class WakeWordController {
 }
 
 class WakeWordService implements WakeWordController {
-  WakeKit? _kit;
-  MicSession? _mic;
-  Future<void>? _startFuture;
+  static const _channel = MethodChannel(
+    'com.auramind.auramind_mobile/wake_word',
+  );
   int _generation = 0;
-  bool _hit = false;
+  bool _started = false;
 
   @override
   Future<void> start({
     required VoidCallback onWakeWord,
     required ValueChanged<Object> onError,
   }) async {
-    if (_mic != null) return;
-
-    final pending = _startFuture;
-    if (pending != null) {
-      await pending;
-      if (_mic != null) return;
-    }
-
-    final concurrentStart = _startFuture;
-    if (concurrentStart != null) {
-      await concurrentStart;
-      if (_mic != null) return;
-    }
-
+    if (_started) return;
+    _started = true;
     final generation = ++_generation;
-    late final Future<void> task;
-    task = _start(generation, onWakeWord, onError).whenComplete(() {
-      if (identical(_startFuture, task)) _startFuture = null;
+    _channel.setMethodCallHandler((call) async {
+      if (generation != _generation) return;
+      switch (call.method) {
+        case 'detected':
+          onWakeWord();
+        case 'error':
+          onError(StateError('Se interrumpió la detección de Victoria.'));
+      }
     });
-    _startFuture = task;
-    await task;
-  }
-
-  Future<void> _start(
-    int generation,
-    VoidCallback onWakeWord,
-    ValueChanged<Object> onError,
-  ) async {
-    final model = WakeModel(
-      id: 'victoria',
-      label: 'Victoria',
-      lang: 'es',
-      file: 'victoria.onnx',
-      threshold: 0.95,
-    );
-    late final WakeKit kit;
     try {
-      kit = await WakeKit.load(
-        WakeKitOptions(
-          model: model,
-          onHit: (_) {
-            if (generation == _generation && !_hit) {
-              _hit = true;
-              onWakeWord();
-            }
-          },
-          onError: onError,
-        ),
-      );
-    } on FlutterError catch (error) {
-      if (error.message.contains(model.file)) {
-        throw const WakeWordUnavailableException(
-          WakeWordFailureReason.modelMissing,
-        );
+      final active = await _channel.invokeMethod<bool>('start');
+      if (generation == _generation && active != true) {
+        throw StateError('El detector de Victoria no está listo.');
       }
-      rethrow;
-    }
-    if (generation != _generation) {
-      await kit.dispose();
-      return;
-    }
-
-    _kit = kit;
-    try {
-      final mic = await listenMic(kit);
-      if (generation != _generation) {
-        await mic.stop();
-        if (identical(_kit, kit)) {
-          _kit = null;
-          await kit.dispose();
-        }
-        return;
-      }
-      _mic = mic;
-    } catch (error) {
-      if (identical(_kit, kit)) {
-        _kit = null;
-        await kit.dispose();
-      }
-      if (error is PlatformException &&
-          (error.code == 'PERMISSION_DENIED' ||
-              error.code == 'error_permission')) {
-        throw const WakeWordUnavailableException(
-          WakeWordFailureReason.microphonePermissionDenied,
-        );
+    } on Object {
+      if (generation == _generation) {
+        _started = false;
+        _channel.setMethodCallHandler(null);
       }
       rethrow;
     }
@@ -134,17 +49,10 @@ class WakeWordService implements WakeWordController {
 
   @override
   Future<void> stop() async {
-    _generation++;
-    _hit = false;
-    final mic = _mic;
-    final kit = _kit;
-    _mic = null;
-    _kit = null;
-
-    try {
-      if (mic != null) await mic.stop();
-    } finally {
-      if (kit != null) await kit.dispose();
-    }
+    if (!_started) return;
+    _started = false;
+    ++_generation;
+    _channel.setMethodCallHandler(null);
+    await _channel.invokeMethod<void>('stop');
   }
 }

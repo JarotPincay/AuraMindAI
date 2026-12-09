@@ -1,5 +1,6 @@
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -19,6 +20,14 @@ from backend.app.agents.router import route_intent
 from backend.app.agents.victoria_prompt import build_victoria_messages
 from backend.app.knowledge.embeddings import KnowledgeEmbeddingError
 from backend.app.services.llm_gateway import LLMConfigurationError, LLMRateLimitError
+from backend.app.services.pressure_chat import (
+    MANAGED_ASSISTANT_MESSAGE,
+    MANAGED_USER_MESSAGE,
+    STATE_PREFIX,
+    may_handle_pressure,
+    pressure_action,
+    respond_to_pressure,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -26,10 +35,36 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 _GEMINI_LIVE_TOKEN_URL = (
     "https://generativelanguage.googleapis.com/v1beta/auth_tokens"
 )
+_LIVE_MUSIC_TOOLS = [{
+    "functionDeclarations": [
+        {
+            "name": "buscar_musica",
+            "description": "Busca y reproduce música cuando el usuario lo pide. Usa título, artista, género o ambiente en la consulta.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"consulta": {"type": "STRING"}},
+                "required": ["consulta"],
+            },
+        },
+        {
+            "name": "siguiente_cancion",
+            "description": "Avanza en la cola cuando el usuario pide otra canción o dice pon otra mientras escucha música.",
+        },
+        {
+            "name": "pausar_musica",
+            "description": "Pausa la música cuando el usuario lo pide.",
+        },
+        {
+            "name": "reanudar_musica",
+            "description": "Reanuda la canción actual después de una pausa, sin cambiar de pista ni buscar otra.",
+        },
+    ],
+}]
 
 
 class LiveSessionRequest(BaseModel):
     external_audio_consent: bool = False
+    music_controls: bool = False
 
 
 class LiveSessionResponse(BaseModel):
@@ -37,6 +72,7 @@ class LiveSessionResponse(BaseModel):
     model: str
     system_instruction: str
     expires_at: datetime
+    tools: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class LiveSafetyRequest(BaseModel):
@@ -127,6 +163,14 @@ async def create_live_session(
         "servicios de emergencia locales o a una persona de confianza; nunca "
         "afirmes que AuraMind llamó o envió una alerta."
     )
+    tools = _LIVE_MUSIC_TOOLS if request.music_controls else []
+    if tools:
+        system_prompt += (
+            "\nCuando pidan buscar o reproducir música, pausar, reanudar o poner otra canción, "
+            "usa la función disponible que corresponda. Si conversan sobre música "
+            "sin pedir una acción, responde normalmente. Nunca uses estas funciones "
+            "para órdenes ajenas a la música. La app aplica la acción tras revisar el turno."
+        )
     token_payload = {
         "uses": 1,
         "expireTime": _isoformat_utc(expires_at),
@@ -137,6 +181,7 @@ async def create_live_session(
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "inputAudioTranscription": {},
             "outputAudioTranscription": {},
+            **({"tools": tools} if tools else {}),
         },
     }
 
@@ -185,6 +230,7 @@ async def create_live_session(
         model=model,
         system_instruction=system_prompt,
         expires_at=expires_at,
+        tools=tools,
     )
 
 
@@ -264,6 +310,104 @@ async def chat(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
+    possible_pressure = route_intent(request.message) != "emergency" and may_handle_pressure(
+        request.message, continuing=request.conversation_id is not None
+    )
+    if not possible_pressure:
+        _check_external_chat_consent(request, current_user)
+
+    conversation = None
+    if request.conversation_id is not None:
+        conversation_query = select(Conversation).where(
+            Conversation.id == request.conversation_id,
+            Conversation.user_id == current_user.id,
+        )
+        if possible_pressure:
+            conversation_query = conversation_query.with_for_update()
+        result = await db.execute(conversation_query)
+        conversation = result.scalar_one_or_none()
+        if conversation is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversación no encontrada.",
+            )
+    else:
+        conversation = Conversation(user_id=current_user.id, active_agent="director")
+        db.add(conversation)
+        await db.flush()
+
+    history_result = await db.execute(
+        select(Message)
+        .where(Message.conversation_id == conversation.id)
+        .order_by(desc(Message.created_at))
+        .limit(20)
+    )
+    history = history_result.scalars().all()
+    latest = next(iter(history), None)
+    pressure_state = ""
+    if latest and latest.sender == "system":
+        if latest.content.startswith(STATE_PREFIX):
+            pressure_state = latest.content.removeprefix(STATE_PREFIX)
+    action = pressure_action(request.message, pressure_state) if possible_pressure else None
+    if action and not current_user.consent_health_data:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tu cuenta requiere consentimiento para registrar o consultar datos de salud.",
+        )
+
+    if action:
+        reply, next_state = await respond_to_pressure(action, db, current_user.id)
+        agent = "health"
+        evidence = []
+        persisted_user = MANAGED_USER_MESSAGE
+        persisted_reply = MANAGED_ASSISTANT_MESSAGE
+    else:
+        if possible_pressure:
+            _check_external_chat_consent(request, current_user)
+        messages = [
+            {"role": message.sender, "content": message.content}
+            for message in reversed(history)
+            if message.sender != "system"
+            and message.content not in (MANAGED_USER_MESSAGE, MANAGED_ASSISTANT_MESSAGE)
+        ]
+        messages.append({"role": "user", "content": request.message})
+        graph_result = await _run_chat_graph(messages, db, conversation, current_user)
+        reply = persisted_reply = graph_result["reply"]
+        agent = graph_result["agent"]
+        evidence = graph_result["evidence"]
+        persisted_user = request.message
+
+    conversation.active_agent = agent
+    now = datetime.now(timezone.utc)
+    conversation.updated_at = now
+    turn = [
+        Message(
+            conversation_id=conversation.id, sender="user", content=persisted_user,
+            created_at=now - timedelta(microseconds=2),
+        ),
+        Message(
+            conversation_id=conversation.id, sender="assistant", content=persisted_reply,
+            created_at=now - timedelta(microseconds=1),
+        ),
+    ]
+    if action:
+        turn.append(Message(
+            conversation_id=conversation.id,
+            sender="system",
+            content=STATE_PREFIX + next_state,
+            created_at=now,
+        ))
+    db.add_all(turn)
+    await db.commit()
+    return ChatMessageResponse(
+        conversation_id=UUID(str(conversation.id)),
+        active_agent=agent,
+        reply=reply,
+        evidence=evidence,
+    )
+
+
+def _check_external_chat_consent(request: ChatMessageRequest, current_user: User) -> None:
     if settings.LLM_PROVIDER == "litellm":
         if not settings.LLM_EXTERNAL_DATA_APPROVED:
             raise HTTPException(
@@ -292,40 +436,9 @@ async def chat(
                 },
             )
 
-    conversation = None
-    if request.conversation_id is not None:
-        result = await db.execute(
-            select(Conversation).where(
-                Conversation.id == request.conversation_id,
-                Conversation.user_id == current_user.id,
-            )
-        )
-        conversation = result.scalar_one_or_none()
-        if conversation is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Conversación no encontrada.",
-            )
-    else:
-        conversation = Conversation(
-            user_id=current_user.id,
-            active_agent="director",
-        )
-        db.add(conversation)
-        await db.flush()
-
-    history_result = await db.execute(
-        select(Message)
-        .where(Message.conversation_id == conversation.id)
-        .order_by(desc(Message.created_at))
-        .limit(20)
-    )
-    history = list(reversed(history_result.scalars().all()))
-    messages = [{"role": message.sender, "content": message.content} for message in history]
-    messages.append({"role": "user", "content": request.message})
-
+async def _run_chat_graph(messages, db, conversation, current_user):
     try:
-        graph_result = await run_chat_graph(
+        return await run_chat_graph(
             messages,
             db=db,
             previous_agent=conversation.active_agent,
@@ -346,30 +459,3 @@ async def chat(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="La cuota temporal de los proveedores LLM está agotada. Intenta más tarde.",
         ) from exc
-
-    reply = graph_result["reply"]
-    conversation.active_agent = graph_result["agent"]
-    now = datetime.now(timezone.utc)
-    conversation.updated_at = now
-    db.add_all(
-        [
-            Message(
-                conversation_id=conversation.id,
-                sender="user",
-                content=request.message,
-            ),
-            Message(
-                conversation_id=conversation.id,
-                sender="assistant",
-                content=reply,
-            ),
-        ]
-    )
-    await db.commit()
-
-    return ChatMessageResponse(
-        conversation_id=UUID(str(conversation.id)),
-        active_agent=graph_result["agent"],
-        reply=reply,
-        evidence=graph_result["evidence"],
-    )

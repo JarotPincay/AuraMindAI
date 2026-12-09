@@ -7,6 +7,8 @@ from db.connection import get_db_session
 from backend.app.core.deps import get_current_user
 from backend.app.core.config import settings
 from backend.app.main import app
+from backend.app.models.conversation import Conversation, Message
+from backend.app.models.vital import VitalSign
 
 
 class FakeResult:
@@ -79,6 +81,67 @@ def test_chat_uses_gateway_and_persists_messages(monkeypatch):
     assert response.json()["evidence"] == []
     assert session.committed
     assert [message.sender for message in session.added_many] == ["user", "assistant"]
+
+
+def test_pressure_chat_confirms_once_and_reads_account_records(monkeypatch):
+    user_id = uuid4()
+    conversation_id = uuid4()
+
+    class PressureSession(FakeSession):
+        async def execute(self, query):
+            entity = query.column_descriptions[0]["entity"]
+            if entity is Conversation:
+                assert "FOR UPDATE" in str(query)
+                assert user_id in query.compile().params.values()
+                return FakeResult(value=self.added[0])
+            if entity is Message:
+                return FakeResult(rows=list(reversed(self.added_many)))
+            assert entity is VitalSign
+            assert user_id in query.compile().params.values()
+            return FakeResult(rows=[
+                item.value for item in self.added if isinstance(item, VitalSign)
+            ])
+
+        async def flush(self):
+            self.added[0].id = conversation_id
+
+    session = PressureSession()
+    user = SimpleNamespace(
+        id=user_id, full_name="Prueba", consent_health_data=True,
+        consent_ai_processing=False,
+    )
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "litellm")
+    monkeypatch.setattr(settings, "LLM_EXTERNAL_DATA_APPROVED", True)
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_db_session] = lambda: session
+    client = TestClient(app)
+
+    def send(message, *, continuing=True):
+        body = {"message": message}
+        if continuing:
+            body["conversation_id"] = str(conversation_id)
+        return client.post("/api/v1/chat", json=body)
+
+    try:
+        assert "segundo" in send("Anota mi presión de hoy en ciento veinte", continuing=False).json()["reply"]
+        assert "120/80" in send("ochenta").json()["reply"]
+        assert len(session.added) == 1
+        assert "Guardé" in send("Sí.").json()["reply"]
+        assert send("Sí").status_code == 403  # Duplicate skips the health action.
+        vital = session.added[1]
+        assert isinstance(vital, VitalSign)
+        assert (vital.user_id, vital.type, vital.value, vital.unit) == (
+            user_id, "blood_pressure", "120/80", "mmHg",
+        )
+        assert "120.0/80.0" in send("¿Cuál fue mi presión promedio esta semana?").json()["reply"]
+        assert "122/82" in send("Registra mi presión ciento veintidós sobre ochenta y dos").json()["reply"]
+        assert "Cancelé" in send("cancela").json()["reply"]
+        assert len(session.added) == 2
+        user.consent_health_data = False
+        assert send("Anota mi presión 123/83").status_code == 403
+        assert len(session.added) == 2
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_external_chat_requires_consent_before_database_access(monkeypatch):
@@ -243,7 +306,7 @@ def test_live_session_issues_a_single_use_constrained_token(monkeypatch):
     try:
         response = TestClient(app).post(
             "/api/v1/chat/live-session",
-            json={"external_audio_consent": True},
+            json={"external_audio_consent": True, "music_controls": True},
         )
     finally:
         app.dependency_overrides.clear()
@@ -259,6 +322,10 @@ def test_live_session_issues_a_single_use_constrained_token(monkeypatch):
     assert setup["generationConfig"]["responseModalities"] == ["AUDIO"]
     assert setup["inputAudioTranscription"] == {}
     assert setup["outputAudioTranscription"] == {}
+    assert setup["tools"] == response.json()["tools"]
+    assert {
+        item["name"] for item in setup["tools"][0]["functionDeclarations"]
+    } == {"buscar_musica", "siguiente_cancion", "pausar_musica", "reanudar_musica"}
     assert "Jarot" in setup["systemInstruction"]["parts"][0]["text"]
 
 

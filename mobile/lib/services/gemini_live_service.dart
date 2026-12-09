@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_sound/flutter_sound.dart';
 import 'package:record/record.dart';
 
 import '../data/chat_repository.dart';
+import 'device_schedule.dart';
+import 'music_service.dart';
 import 'voice_service.dart';
 
 typedef LiveTurnCallback = void Function(
@@ -54,15 +57,13 @@ class GeminiLiveService implements GeminiLiveController {
   String? _conversationId;
   String _userTranscript = '';
   StringBuffer _assistantTranscript = StringBuffer();
-  final List<Uint8List> _pendingAudio = [];
-  int _pendingAudioBytes = 0;
+  final BytesBuilder _pendingAudio = BytesBuilder(copy: false);
   bool _playerOpened = false;
-  bool _playerStreaming = false;
   bool _closing = false;
   bool _disposed = false;
-  bool _safetyPassed = false;
-  bool _safetyCheckInFlight = false;
-  bool _turnCompletePending = false;
+  bool _processingTurn = false;
+  bool _waitingForTranscript = false;
+  final Map<String, MusicCommand> _musicCalls = {};
 
   static const int _maxPendingAudioBytes = 5 * 1024 * 1024;
   static const RecordConfig _recordConfig = RecordConfig(
@@ -116,7 +117,8 @@ class GeminiLiveService implements GeminiLiveController {
     _closing = false;
 
     try {
-      await _openPlayer();
+      await _player.openPlayer();
+      _playerOpened = true;
       _setupCompleter = Completer<void>();
       _socketSubscription = socket.listen(
         (data) => unawaited(_handleServerMessage(data)),
@@ -144,6 +146,7 @@ class GeminiLiveService implements GeminiLiveController {
           buildGeminiLiveSetupMessage(
             model: credentials.model,
             systemInstruction: credentials.systemInstruction,
+            tools: credentials.tools,
           ),
         ),
       );
@@ -160,7 +163,7 @@ class GeminiLiveService implements GeminiLiveController {
     if (socket == null || socket.readyState != WebSocket.open) {
       throw StateError('La sesión de Gemini Live no está conectada.');
     }
-    if (_recordingSubscription != null) return;
+    if (_recordingSubscription != null || _processingTurn) return;
 
     if (!await _recorder.hasPermission()) {
       throw StateError(
@@ -170,8 +173,6 @@ class GeminiLiveService implements GeminiLiveController {
     }
     if (_player.isPlaying) {
       await _player.stopPlayer();
-      _playerStreaming = false;
-      await _startPlayerStream();
     }
 
     final audioStream = await _recorder.startStream(_recordConfig);
@@ -218,13 +219,9 @@ class GeminiLiveService implements GeminiLiveController {
           if (socket != null) await socket.close(WebSocketStatus.normalClosure);
         } finally {
           try {
-            if (_playerStreaming) await _player.stopPlayer();
+            if (_playerOpened) await _player.closePlayer();
           } finally {
-            _playerStreaming = false;
-            if (_playerOpened) {
-              await _player.closePlayer();
-              _playerOpened = false;
-            }
+            _playerOpened = false;
             _resetTurn();
             _authToken = null;
             _setupCompleter = null;
@@ -245,25 +242,6 @@ class GeminiLiveService implements GeminiLiveController {
     } finally {
       await _recorder.dispose();
     }
-  }
-
-  Future<void> _openPlayer() async {
-    if (!_playerOpened) {
-      await _player.openPlayer();
-      _playerOpened = true;
-    }
-    await _startPlayerStream();
-  }
-
-  Future<void> _startPlayerStream() async {
-    await _player.startPlayerFromStream(
-      codec: Codec.pcm16,
-      interleaved: true,
-      numChannels: 1,
-      sampleRate: 24000,
-      bufferSize: 2048,
-    );
-    _playerStreaming = true;
   }
 
   Future<void> _stopCapture({required bool sendAudioEnd}) async {
@@ -326,18 +304,29 @@ class GeminiLiveService implements GeminiLiveController {
       final completer = _setupCompleter;
       if (completer != null && !completer.isCompleted) completer.complete();
     }
+    final cancellation = decoded['toolCallCancellation'];
+    if (cancellation is Map && cancellation['ids'] is List) {
+      for (final id in cancellation['ids'] as List) {
+        _musicCalls.remove(id);
+      }
+    }
+    final toolCall = decoded['toolCall'];
+    if (toolCall is Map && toolCall['functionCalls'] is List) {
+      _queueMusicCalls(toolCall['functionCalls'] as List);
+    }
     final serverContent = decoded['serverContent'];
     if (serverContent is! Map<String, dynamic>) return;
 
     final inputTranscription = serverContent['inputTranscription'];
-    if (inputTranscription is Map<String, dynamic>) {
+    if ((!_processingTurn || _waitingForTranscript) &&
+        inputTranscription is Map<String, dynamic>) {
       final text = inputTranscription['text'];
       if (text is String && text.trim().isNotEmpty) {
         _userTranscript = mergeLiveTranscriptChunk(_userTranscript, text);
         _onTranscript?.call(_userTranscript);
-        _startSafetyCheck(_userTranscript);
       }
     }
+    if (_processingTurn) return;
 
     final modelTurn = serverContent['modelTurn'];
     if (modelTurn is Map<String, dynamic>) {
@@ -349,7 +338,12 @@ class GeminiLiveService implements GeminiLiveController {
           if (inlineData is Map<String, dynamic>) {
             final encodedAudio = inlineData['data'];
             if (encodedAudio is String) {
-              await _handleAudioChunk(encodedAudio);
+              if (!_bufferAudioChunk(encodedAudio)) {
+                await _fail(
+                  'Gemini Live envió audio inválido o demasiado largo.',
+                );
+                return;
+              }
             }
           }
         }
@@ -362,126 +356,152 @@ class GeminiLiveService implements GeminiLiveController {
       if (text is String && text.isNotEmpty) _assistantTranscript.write(text);
     }
 
-    if (serverContent['interrupted'] == true && _player.isPlaying) {
-      await _player.stopPlayer();
-      _playerStreaming = false;
-      await _startPlayerStream();
+    if (serverContent['interrupted'] == true) {
+      _pendingAudio.clear();
+      _assistantTranscript.clear();
+      _musicCalls.clear();
     }
     if (serverContent['turnComplete'] == true) {
       await _completeTurn();
     }
   }
 
-  void _startSafetyCheck(String message) {
-    if (_safetyPassed || _safetyCheckInFlight || _authToken == null) return;
-    unawaited(_checkSafety(message));
-  }
-
-  Future<void> _checkSafety(String message) async {
-    final authToken = _authToken;
-    if (authToken == null || _safetyCheckInFlight) return;
-    _safetyCheckInFlight = true;
-    try {
-      final result = await _chat.checkLiveSafety(
-        token: authToken,
-        message: message,
+  void _queueMusicCalls(List<dynamic> calls) {
+    final socket = _socket;
+    if (socket == null || socket.readyState != WebSocket.open) return;
+    final responses = <Map<String, Object?>>[];
+    for (final call in calls) {
+      if (call is! Map) continue;
+      final id = call['id'];
+      final name = call['name'];
+      if (id is! String || name is! String) continue;
+      final command = MusicCommand.fromTool(name, call['args']);
+      final accepted =
+          !_processingTurn &&
+          command != null &&
+          (_musicCalls.isEmpty || _musicCalls.containsKey(id));
+      if (accepted) _musicCalls[id] = command;
+      responses.add({
+        'id': id,
+        'name': name,
+        'response': {'status': accepted ? 'pending_review' : 'rejected'},
+      });
+    }
+    if (responses.isNotEmpty) {
+      socket.add(
+        jsonEncode({
+          'toolResponse': {'functionResponses': responses},
+        }),
       );
-      if (_closing) return;
-      if (result.emergency) {
-        await _handleEmergency(message, result.reply);
-        return;
-      }
-      _safetyPassed = true;
-      final pendingAudio = List<Uint8List>.of(_pendingAudio);
-      _pendingAudio.clear();
-      _pendingAudioBytes = 0;
-      for (final chunk in pendingAudio) {
-        await _player.feedUint8FromStream(chunk);
-      }
-      if (_turnCompletePending) {
-        _turnCompletePending = false;
-        await _completeTurn();
-      }
-    } on Object {
-      await _fail(
-        'No se pudo revisar la seguridad de la transcripción. La respuesta '
-        'de Gemini no se reproducirá; intenta de nuevo o escribe.',
-      );
-    } finally {
-      _safetyCheckInFlight = false;
     }
   }
 
-  Future<void> _handleAudioChunk(String encodedAudio) async {
+  bool _bufferAudioChunk(String encodedAudio) {
     final Uint8List chunk;
     try {
-      chunk = Uint8List.fromList(base64Decode(encodedAudio));
+      chunk = base64Decode(encodedAudio);
     } on FormatException {
-      await _fail('Gemini Live envió audio en un formato inválido.');
-      return;
+      return false;
     }
-    if (_safetyPassed) {
-      if (_recordingSubscription != null) {
-        await _stopCapture(sendAudioEnd: false);
-      }
-      _onStatus?.call(VoiceStatus.speaking);
-      await _player.feedUint8FromStream(chunk);
-      return;
-    }
-    if (_pendingAudioBytes + chunk.length > _maxPendingAudioBytes) {
-      await _fail('La respuesta de voz superó el límite temporal de memoria.');
-      return;
+    if (_pendingAudio.length + chunk.length > _maxPendingAudioBytes) {
+      return false;
     }
     _pendingAudio.add(chunk);
-    _pendingAudioBytes += chunk.length;
+    return true;
   }
 
   Future<void> _completeTurn() async {
-    final userMessage = _userTranscript.trim();
-    if (userMessage.isEmpty) {
-      await _fail(
-        'No se recibió una transcripción para revisar. Intenta hablar de nuevo.',
-      );
-      return;
-    }
-    if (!_safetyPassed) {
-      _turnCompletePending = true;
-      await _checkSafety(userMessage);
-      if (_closing || !_safetyPassed || _turnCompletePending) return;
-    }
-
-    await _stopCapture(sendAudioEnd: false);
-    final assistantMessage = _assistantTranscript.toString().trim();
-    if (assistantMessage.isEmpty) {
-      await _fail(
-        'Gemini respondió por voz, pero no entregó una transcripción para '
-        'guardar. Puedes continuar o cambiar a escritura.',
-      );
-      return;
-    }
-
+    final socket = _socket;
     final authToken = _authToken;
-    if (authToken == null) return;
+    if (socket == null || authToken == null) return;
+    _processingTurn = true;
+    _waitingForTranscript = _userTranscript.trim().isEmpty;
     try {
+      await _stopCapture(sendAudioEnd: false);
+      if (_socket != socket) return;
+      if (_waitingForTranscript && _userTranscript.trim().isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+      }
+      if (_socket != socket) return;
+      _waitingForTranscript = false;
+      final userMessage = _userTranscript.trim();
+      if (userMessage.isEmpty) {
+        _resetTurn();
+        _onTranscript?.call('');
+        _onStatus?.call(VoiceStatus.idle);
+        return;
+      }
+      final safety = await _chat.checkLiveSafety(
+        token: authToken,
+        message: userMessage,
+      );
+      if (_socket != socket) return;
+      if (safety.emergency) {
+        await _handleEmergency(userMessage, safety.reply);
+        return;
+      }
+      final schedule = DeviceSchedule.fromText(userMessage);
+      final musicCommand = schedule == null
+          ? _musicCalls.values.firstOrNull ??
+                MusicCommand.fromText(userMessage, hasQueue: false)
+          : null;
+      final assistantMessage =
+          schedule?.chatReply ??
+          (musicCommand == null
+              ? _assistantTranscript.toString().trim()
+              : switch (musicCommand.action) {
+                  MusicAction.search => 'Buscando en YouTube.',
+                  MusicAction.next => 'Solicitaste la siguiente canción.',
+                  MusicAction.pause => 'Solicitaste pausar la música.',
+                  MusicAction.resume => 'Solicitaste reanudar la música.',
+                });
+      if (assistantMessage.isEmpty) {
+        await _fail('Gemini no entregó la transcripción de su respuesta.');
+        return;
+      }
       final result = await _chat.persistLiveTurn(
         token: authToken,
         message: userMessage,
         reply: assistantMessage,
         conversationId: _conversationId,
       );
+      if (_socket != socket) return;
       _conversationId = result.conversationId;
-      if (result.emergency) {
-        if (_player.isPlaying) await _player.stopPlayer();
-        _playerStreaming = false;
-      }
-      _onTurn?.call(userMessage, result);
+      final audio = _pendingAudio.takeBytes();
       _resetTurn();
-      _onStatus?.call(VoiceStatus.idle);
-    } on Object {
-      await _fail(
-        'La respuesta se escuchó, pero no se pudo guardar la conversación. '
-        'Revisa la conexión antes de continuar.',
+      _onTurn?.call(
+        userMessage,
+        LiveTurnResult(
+          conversationId: result.conversationId,
+          emergency: result.emergency,
+          reply: result.reply,
+          musicCommand: result.emergency ? null : musicCommand,
+          schedule: result.emergency ? null : schedule,
+        ),
       );
+      if (result.emergency ||
+          audio.isEmpty ||
+          musicCommand != null ||
+          schedule != null) {
+        _onStatus?.call(VoiceStatus.idle);
+        return;
+      }
+      _onStatus?.call(VoiceStatus.speaking);
+      await _player.startPlayer(
+        fromDataBuffer: audio,
+        codec: Codec.pcm16,
+        sampleRate: 24000,
+        numChannels: 1,
+        whenFinished: () {
+          if (_socket == socket) _onStatus?.call(VoiceStatus.idle);
+        },
+      );
+    } on Object {
+      if (_socket == socket) {
+        await _fail(
+          'No se pudo completar la respuesta de voz. Intenta de nuevo.',
+        );
+      }
     }
   }
 
@@ -492,7 +512,6 @@ class GeminiLiveService implements GeminiLiveController {
       return;
     }
     _pendingAudio.clear();
-    _pendingAudioBytes = 0;
     final authToken = _authToken!;
     await _stopCapture(sendAudioEnd: false);
     final socket = _socket;
@@ -501,7 +520,6 @@ class GeminiLiveService implements GeminiLiveController {
     _socketSubscription = null;
     if (socket != null) await socket.close(WebSocketStatus.normalClosure);
     if (_player.isPlaying) await _player.stopPlayer();
-    _playerStreaming = false;
     try {
       final result = await _chat.persistLiveTurn(
         token: authToken,
@@ -550,22 +568,23 @@ class GeminiLiveService implements GeminiLiveController {
     _userTranscript = '';
     _assistantTranscript = StringBuffer();
     _pendingAudio.clear();
-    _pendingAudioBytes = 0;
-    _safetyPassed = false;
-    _safetyCheckInFlight = false;
-    _turnCompletePending = false;
+    _processingTurn = false;
+    _waitingForTranscript = false;
+    _musicCalls.clear();
   }
 }
 
-Uri buildGeminiLiveWebSocketUri(String accessToken) => Uri.https(
-  'generativelanguage.googleapis.com',
-  '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
-  {'access_token': accessToken},
+Uri buildGeminiLiveWebSocketUri(String accessToken) => Uri(
+  scheme: 'wss',
+  host: 'generativelanguage.googleapis.com',
+  path: '/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained',
+  queryParameters: {'access_token': accessToken},
 );
 
 Map<String, Object?> buildGeminiLiveSetupMessage({
   required String model,
   required String systemInstruction,
+  List<Object?> tools = const [],
 }) => {
   'setup': {
     'model': 'models/$model',
@@ -579,6 +598,7 @@ Map<String, Object?> buildGeminiLiveSetupMessage({
     },
     'inputAudioTranscription': <String, Object?>{},
     'outputAudioTranscription': <String, Object?>{},
+    if (tools.isNotEmpty) 'tools': tools,
   },
 };
 

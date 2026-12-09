@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
@@ -12,6 +14,7 @@ import '../data/expenses_repository.dart';
 import '../data/vitals_repository.dart';
 import '../models/evidence_citation.dart';
 import 'records_screen.dart';
+import 'music_screen.dart';
 import 'sos_screen.dart';
 import 'wake_word_calibration_screen.dart';
 import '../services/voice_service.dart';
@@ -19,6 +22,7 @@ import '../services/wake_word_service.dart';
 import '../services/gemini_live_service.dart';
 import '../services/location_sync_service.dart';
 import '../services/music_service.dart';
+import '../services/device_schedule.dart';
 import '../widgets/citation_card.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -85,9 +89,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _liveConnected = false;
   bool _voiceMode = true;
   bool _isForeground = true;
+  bool _wakeEnabled = false;
+  bool _wakeArmed = false;
+  bool _wakeStarting = false;
+  bool _openingMicrophone = false;
+  bool _scheduleDialogOpen = false;
   VoiceStatus _voiceStatus = VoiceStatus.idle;
   String _liveTranscript = '';
   bool _emergencyDetected = false;
+  final _musicKey = GlobalKey<MusicScreenState>();
+  String? _musicQuery;
 
   @override
   void dispose() {
@@ -118,6 +129,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _liveConnected = false;
           _voiceStatus = VoiceStatus.idle;
         });
+        unawaited(_armWakeWord());
       }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
@@ -125,7 +137,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _isForeground = false;
       _liveConnected = false;
       _voiceStatus = VoiceStatus.idle;
-      unawaited(widget.wakeWord.stop());
+      _wakeArmed = false;
+      _musicKey.currentState?.pause();
+      unawaited(_stopWakeWord());
       unawaited(widget.voice.stop());
       unawaited(widget.liveVoice.close());
     }
@@ -134,6 +148,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _send() async {
     final text = _inputController.text.trim();
     if (text.isEmpty || _isSending) return;
+    final schedule = DeviceSchedule.fromText(text);
+    if (schedule != null) {
+      setState(() {
+        _inputController.clear();
+        _messages.add(_ChatMessage(text: text, isUser: true));
+        _messages.add(_ChatMessage(text: schedule.chatReply, isUser: false));
+      });
+      _scrollToLatest();
+      await _showSchedule(schedule);
+      return;
+    }
+    final music = MusicCommand.fromText(text, hasQueue: _musicQuery != null);
+    if (music != null) {
+      _inputController.clear();
+      _applyMusicCommand(music);
+      return;
+    }
 
     setState(() {
       _isSending = true;
@@ -340,6 +371,91 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     setState(() => _voiceMode = true);
     await _prepareGeminiLiveSession();
+    await _armWakeWord();
+  }
+
+  Future<void> _toggleWakeWord() async {
+    if (_wakeEnabled) {
+      setState(() => _wakeEnabled = false);
+      await _stopWakeWord();
+      return;
+    }
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Activar «Victoria»'),
+        content: const Text(
+          'Mientras este chat esté visible en modo voz, el teléfono escucha '
+          'localmente la palabra Victoria. El audio se envía a Gemini solo '
+          'después de que se detecta la palabra y el orb indica «Te escucho». '
+          'Puedes desactivar la escucha en cualquier momento.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Activar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || accepted != true || !_voiceMode) return;
+    setState(() => _wakeEnabled = true);
+    await _armWakeWord();
+  }
+
+  bool get _canArmWakeWord =>
+      mounted &&
+      _wakeEnabled &&
+      _voiceDisclosureAccepted &&
+      _voiceMode &&
+      _isForeground &&
+      !_openingMicrophone &&
+      !_scheduleDialogOpen &&
+      _voiceStatus == VoiceStatus.idle;
+
+  Future<void> _armWakeWord() async {
+    if (!_canArmWakeWord || _wakeArmed || _wakeStarting) return;
+    setState(() => _wakeStarting = true);
+    try {
+      await widget.wakeWord.start(
+        onWakeWord: () {
+          if (_canArmWakeWord) unawaited(_toggleGeminiLiveListening());
+        },
+        onError: (_) => unawaited(_reportWakeError()),
+      );
+      if (_canArmWakeWord) {
+        setState(() => _wakeArmed = true);
+      } else {
+        await _stopWakeWord();
+      }
+    } on Object {
+      if (_canArmWakeWord) await _reportWakeError();
+    } finally {
+      if (mounted) setState(() => _wakeStarting = false);
+    }
+  }
+
+  Future<void> _stopWakeWord() async {
+    if (mounted && _wakeArmed) setState(() => _wakeArmed = false);
+    await widget.wakeWord.stop();
+  }
+
+  Future<void> _reportWakeError() async {
+    if (!mounted) return;
+    setState(() => _wakeEnabled = false);
+    await _stopWakeWord();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'No se pudo activar «Victoria». Puedes seguir usando el orb.',
+        ),
+      ),
+    );
   }
 
   Future<bool> _showVoiceDisclosure() async {
@@ -459,6 +575,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleGeminiLiveListening() async {
+    if (_openingMicrophone ||
+        _scheduleDialogOpen ||
+        !_isForeground ||
+        !_voiceMode) {
+      return;
+    }
     if (_voiceStatus == VoiceStatus.listening) {
       try {
         await widget.liveVoice.stopListening();
@@ -471,10 +593,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_isSending || _isStartingLiveSession) return;
     if (!_voiceDisclosureAccepted && !await _showVoiceDisclosure()) return;
 
+    _openingMicrophone = true;
     setState(() => _voiceError = null);
     try {
+      await _stopWakeWord();
       final ready = await _prepareGeminiLiveSession();
-      if (!ready || !mounted) return;
+      if (!ready || !mounted || !_voiceMode || !_isForeground) return;
       await widget.liveVoice.startListening();
     } on ApiException catch (error) {
       if (error.isUnauthorized) {
@@ -486,6 +610,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _handleLiveError(error.message);
     } on PlatformException catch (error) {
       _handleLiveError(_voiceFailureMessage(error));
+    } finally {
+      _openingMicrophone = false;
+      if (mounted) setState(() {});
+      unawaited(_armWakeWord());
     }
   }
 
@@ -498,7 +626,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _voiceError = null;
         _voiceStatus = VoiceStatus.idle;
       });
-      await widget.wakeWord.stop();
+      await _stopWakeWord();
       await widget.voice.stop();
       await widget.liveVoice.close();
       return;
@@ -549,6 +677,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _pauseAudioBeforeRoute() async {
+    _musicKey.currentState?.pause();
     setState(() {
       _voiceMode = false;
       _liveConnected = false;
@@ -556,9 +685,212 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _voiceError = null;
       _voiceStatus = VoiceStatus.idle;
     });
-    await widget.wakeWord.stop();
+    await _stopWakeWord();
     await widget.voice.stop();
     await widget.liveVoice.close();
+  }
+
+  void _applyMusicCommand(MusicCommand command) {
+    if (!mounted || !_isForeground) return;
+    final player = _musicKey.currentState;
+    switch (command.action) {
+      case MusicAction.search:
+        setState(() => _musicQuery = command.query);
+      case MusicAction.next:
+        if (player?.next() != true) {
+          _showMusicStatus(
+            'No hay otra canción en la cola. Pide una canción o un artista.',
+          );
+        }
+      case MusicAction.pause:
+        if (player?.pause() != true) {
+          _showMusicStatus('No hay música reproduciéndose.');
+        }
+      case MusicAction.resume:
+        if (player?.resume() != true) {
+          _showMusicStatus('Primero elige una canción.');
+        }
+    }
+  }
+
+  void _showMusicStatus(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _showSchedule(DeviceSchedule schedule) async {
+    if (!mounted ||
+        !_isForeground ||
+        _scheduleDialogOpen ||
+        (!schedule.hasTime && schedule.timeChoices.isEmpty)) {
+      return;
+    }
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      _showMusicStatus(
+        'El reloj y el calendario están disponibles en Android.',
+      );
+      return;
+    }
+    _scheduleDialogOpen = true;
+    try {
+      await _stopWakeWord();
+      if (!mounted || !_isForeground) return;
+      if (schedule.isAgenda) {
+        await _viewAgenda(schedule);
+        return;
+      }
+      if (schedule.kind == ScheduleKind.appointment) {
+        await _chooseCalendar(schedule);
+        return;
+      }
+      final seconds = schedule.seconds!;
+      final details = seconds % 60 == 0 ? '${seconds ~/ 60} min' : '$seconds s';
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Temporizador'),
+          content: Text('${schedule.title}\n$details'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Enviar al reloj'),
+            ),
+          ],
+        ),
+      );
+      if (accepted == true && mounted && _isForeground) {
+        await schedule.openAndroid();
+        if (mounted) {
+          _showMusicStatus('Solicitud enviada al reloj de Android.');
+        }
+      }
+    } on PlatformException catch (error) {
+      if (mounted) {
+        _showMusicStatus(
+          error.message ?? 'No se pudo abrir la aplicación de Android.',
+        );
+      }
+    } finally {
+      _scheduleDialogOpen = false;
+      if (mounted) unawaited(_armWakeWord());
+    }
+  }
+
+  Future<void> _chooseCalendar(DeviceSchedule schedule) async {
+    final date =
+        schedule.start ??
+        await showDialog<DateTime>(
+          context: context,
+          builder: (context) => SimpleDialog(
+            title: const Text('¿Es a. m. o p. m.?'),
+            children: [
+              for (final choice in schedule.timeChoices)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(context, choice),
+                  child: Text(
+                    '${_agendaDateTime(choice)} · ${choice.hour < 12 ? 'a. m.' : 'p. m.'}',
+                  ),
+                ),
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancelar'),
+              ),
+            ],
+          ),
+        );
+    if (!mounted || date == null) return;
+    final calendars = await DeviceSchedule.writableCalendars();
+    if (!mounted) return;
+    if (calendars.isEmpty) {
+      _showMusicStatus(
+        'Añade un calendario editable en Android para guardar citas.',
+      );
+      return;
+    }
+    final calendar = await showDialog<Map<Object?, Object?>>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text('${schedule.title}\n${_agendaDateTime(date)} · 30 min'),
+        children: [
+          for (final option in calendars)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(context, option),
+              child: Text(
+                'Guardar en ${option['name']}${option['account'] == '' ? '' : '\n${option['account']}'}',
+              ),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || calendar == null) return;
+    await schedule.saveAppointment(calendar['id'] as int, date);
+    if (mounted) _showMusicStatus('Cita guardada en ${calendar['name']}.');
+  }
+
+  Future<void> _viewAgenda(DeviceSchedule schedule) async {
+    final events = await schedule.loadAgenda();
+    if (!mounted) return;
+    final entries = <Widget>[];
+    for (final event in events) {
+      final allDay = event['allDay'] == true;
+      final date = _agendaDate(event['start'] as int, allDay);
+      final end = _agendaDate(event['end'] as int, allDay);
+      if (!date.isBefore(schedule.end!) ||
+          (date.isBefore(schedule.start!) && !end.isAfter(schedule.start!))) {
+        continue;
+      }
+      entries.add(
+        ListTile(
+          title: Text(event['title'] as String),
+          subtitle: Text(
+            '${_agendaDateTime(date, allDay: allDay)} · ${event['calendar']}',
+          ),
+        ),
+      );
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(schedule.title),
+        scrollable: true,
+        content: SizedBox(
+          width: double.maxFinite,
+          child: entries.isEmpty
+              ? const Text(
+                  'No hay eventos en tus calendarios visibles para este período.',
+                )
+              : Column(mainAxisSize: MainAxisSize.min, children: entries),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cerrar'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  DateTime _agendaDate(int milliseconds, bool allDay) {
+    final date = DateTime.fromMillisecondsSinceEpoch(
+      milliseconds,
+      isUtc: allDay,
+    );
+    return allDay ? DateTime(date.year, date.month, date.day) : date;
+  }
+
+  String _agendaDateTime(DateTime date, {bool allDay = false}) {
+    final time =
+        '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+    return '${date.day}/${date.month}/${date.year} · ${allDay ? 'Todo el día' : time}';
   }
 
   void _handleVoiceError(String message) {
@@ -567,15 +899,36 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _handleLiveTurn(String userMessage, LiveTurnResult result) {
     if (!mounted) return;
+    final schedule = result.emergency ? null : result.schedule;
+    final music = result.emergency || schedule != null
+        ? null
+        : result.musicCommand ??
+              MusicCommand.fromText(userMessage, hasQueue: _musicQuery != null);
     setState(() {
       _conversationId = result.conversationId;
       _messages.add(_ChatMessage(text: userMessage, isUser: true));
-      _messages.add(_ChatMessage(text: result.reply, isUser: false));
+      _messages.add(
+        _ChatMessage(
+          text: music?.action == MusicAction.search
+              ? 'Buscando en YouTube.'
+              : result.reply,
+          isUser: false,
+        ),
+      );
       _liveTranscript = '';
       if (result.emergency) _emergencyDetected = true;
     });
     _scrollToLatest();
+    if (schedule != null) {
+      unawaited(_showSchedule(schedule));
+      return;
+    }
+    if (music != null) {
+      _applyMusicCommand(music);
+      return;
+    }
     if (result.emergency) {
+      _musicKey.currentState?.pause();
       unawaited(
         widget.voice.speak(
           result.reply,
@@ -604,6 +957,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _setVoiceStatus(VoiceStatus status) {
     if (mounted) setState(() => _voiceStatus = status);
+    if (status == VoiceStatus.idle) unawaited(_armWakeWord());
+    if (status == VoiceStatus.speaking) unawaited(_stopWakeWord());
+  }
+
+  int get _musicVolumePercent {
+    if (!_voiceMode || !_isForeground) return 100;
+    if (_openingMicrophone ||
+        _voiceStatus == VoiceStatus.listening ||
+        _voiceStatus == VoiceStatus.speaking) {
+      return 15;
+    }
+    return _wakeArmed || _wakeStarting ? 35 : 100;
   }
 
   void _setVoiceError(String message) {
@@ -679,7 +1044,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ],
       ),
       backgroundColor: _voiceMode ? const Color(0xFF090719) : null,
-      body: _voiceMode ? _buildVoiceBody(colors) : _buildTextBody(colors),
+      body: Column(
+        children: [
+          if (_musicQuery case final query?)
+            Expanded(
+              child: MusicScreen(
+                key: _musicKey,
+                api: widget.authRepository.api,
+                token: widget.auth.token,
+                query: query,
+                volumePercent: _musicVolumePercent,
+                onClose: () => setState(() => _musicQuery = null),
+              ),
+            ),
+          Expanded(
+            child: _voiceMode
+                ? _buildVoiceBody(colors)
+                : _buildTextBody(colors),
+          ),
+        ],
+      ),
     );
   }
 
@@ -699,6 +1083,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ? 'Estoy pensando…'
         : _isStartingLiveSession
         ? 'Conectando con Gemini Live…'
+        : _wakeArmed
+        ? 'Di «Victoria» o toca el orb'
         : _liveConnected
         ? 'Toca el orb para conversar'
         : 'Activa la voz para conversar con Victoria';
@@ -754,6 +1140,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                     textAlign: TextAlign.center,
                   ),
+                  if (defaultTargetPlatform == TargetPlatform.android)
+                    TextButton(
+                      onPressed: _wakeStarting ? null : _toggleWakeWord,
+                      child: Text(
+                        _wakeStarting
+                            ? 'Preparando detección local…'
+                            : _wakeEnabled
+                            ? 'Desactivar «Victoria»'
+                            : 'Activar «Victoria»',
+                      ),
+                    ),
                   if (_liveTranscript.isNotEmpty) ...[
                     const SizedBox(height: 12),
                     Text(

@@ -1,4 +1,6 @@
 import '../models/evidence_citation.dart';
+import '../services/music_service.dart';
+import '../services/device_schedule.dart';
 import 'api_client.dart';
 
 class ChatReply {
@@ -21,18 +23,21 @@ class LiveSessionCredentials {
     required this.model,
     required this.systemInstruction,
     required this.expiresAt,
+    this.tools = const [],
   });
 
   final String accessToken;
   final String model;
   final String systemInstruction;
   final DateTime expiresAt;
+  final List<Object?> tools;
 
   factory LiveSessionCredentials.fromJson(Map<String, dynamic> json) {
     final token = json['access_token'];
     final model = json['model'];
     final instruction = json['system_instruction'];
     final expiresAt = json['expires_at'];
+    final tools = json['tools'];
     if (token is! String ||
         token.isEmpty ||
         model is! String ||
@@ -50,6 +55,7 @@ class LiveSessionCredentials {
       model: model,
       systemInstruction: instruction,
       expiresAt: parsedExpiry,
+      tools: tools is List ? List<Object?>.of(tools) : const [],
     );
   }
 }
@@ -80,11 +86,15 @@ class LiveTurnResult {
     required this.conversationId,
     required this.emergency,
     required this.reply,
+    this.musicCommand,
+    this.schedule,
   });
 
   final String conversationId;
   final bool emergency;
   final String reply;
+  final MusicCommand? musicCommand;
+  final DeviceSchedule? schedule;
 
   factory LiveTurnResult.fromJson(Map<String, dynamic> json) {
     final id = json['conversation_id'];
@@ -156,6 +166,7 @@ class ChatRepository {
   }) async {
     final response = await api.post('/api/v1/chat/live-session', {
       'external_audio_consent': externalAudioConsent,
+      'music_controls': true,
     }, token: token);
     return LiveSessionCredentials.fromJson(response);
   }

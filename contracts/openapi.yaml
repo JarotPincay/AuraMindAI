@@ -10,6 +10,48 @@ servers:
     description: Servidor de producción en Render
 
 paths:
+  /api/v1/music/search:
+    get:
+      summary: Buscar vídeos musicales reproducibles dentro de AuraMind
+      security:
+        - BearerAuth: []
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 160
+      responses:
+        '200':
+          description: Resultados de YouTube
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [results]
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      required: [video_id, title, channel]
+                      properties:
+                        video_id:
+                          type: string
+                          pattern: '^[A-Za-z0-9_-]{11}$'
+                        title:
+                          type: string
+                        channel:
+                          type: string
+        '401':
+          description: Autenticación requerida
+        '422':
+          description: Consulta inválida
+        '503':
+          description: Búsqueda de YouTube sin configurar o no disponible
+
   /health:
     get:
       summary: Health check liviano
@@ -279,6 +321,9 @@ paths:
                 external_audio_consent:
                   type: boolean
                   const: true
+                music_controls:
+                  type: boolean
+                  default: false
       responses:
         '200':
           description: Token de un solo uso, limitado al modelo y a la configuración de voz.
@@ -297,6 +342,10 @@ paths:
                   expires_at:
                     type: string
                     format: date-time
+                  tools:
+                    type: array
+                    items:
+                      type: object
         '401':
           description: Token ausente o inválido
         '403':

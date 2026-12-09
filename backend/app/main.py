@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from backend.app.core.config import settings
 from backend.app.db_init import init_database, close_database
-from backend.app.api.v1 import auth, chat, expenses, vitals, health
+from backend.app.api.v1 import auth, chat, expenses, vitals, health, music
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -36,6 +36,7 @@ app.include_router(auth.router, prefix="/api/v1")
 app.include_router(chat.router, prefix="/api/v1")
 app.include_router(expenses.router, prefix="/api/v1")
 app.include_router(vitals.router, prefix="/api/v1")
+app.include_router(music.router, prefix="/api/v1")
 app.include_router(health.router)
 
 

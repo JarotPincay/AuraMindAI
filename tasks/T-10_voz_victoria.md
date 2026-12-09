@@ -9,7 +9,7 @@ La app abre en modo voz con un orb animado. Antes de conectarse, solicita consen
 
 Al cambiar de modo, salir de la pantalla o entrar en segundo plano, cerrar el micrófono y la conexión. AuraMind no persiste audio crudo; las transcripciones y respuestas se envían al backend para revisión de seguridad y guardado. Usar solo datos ficticios en esta beta.
 
-El orb requiere toque para iniciar la voz. La palabra de activación “Victoria” no está implementada hasta que exista un modelo real entrenado y evaluado. La pantalla de calibración solo recopila muestras localmente con consentimiento; no entrena ni instala el modelo. Mantener escritura disponible en todo momento. El dictado en modo escritura utiliza reconocimiento local de Android cuando está disponible.
+En Android, el usuario puede habilitar «Victoria» desde el chat en modo voz. Un modelo Vosk en español detecta la palabra localmente mientras el chat está visible y libera el micrófono antes de iniciar el mismo flujo que el orb. El primer arranque prepara el modelo incluido en el APK. La calibración recopila muestras con consentimiento y no ajusta Vosk. Mantener escritura disponible en todo momento. El dictado en modo escritura utiliza reconocimiento local de Android cuando está disponible.
 
 El chat de texto puede usar Ollama local y no debe cambiar a Gemini/Groq como fallback. La conversación de voz Live es una función separada que usa Gemini, requiere consentimiento externo y solo se habilita con `LLM_EXTERNAL_DATA_APPROVED=true` y `GEMINI_API_KEY` configurada en el backend. Victoria debe responder de forma breve y cálida, en el idioma de la persona, sin presentarse como servicio clínico.
 
@@ -24,7 +24,7 @@ El chat de texto puede usar Ollama local y no debe cambiar a Gemini/Groq como fa
 - `GeminiLiveController.startSession(...)`, `startListening()`, `stopListening()`, `close()`; captura PCM 16 kHz y reproducción PCM 24 kHz.
 - `ChatRepository.createLiveSession(...)`, `checkLiveSafety(...)`, `persistLiveTurn(...)`.
 - `VoiceService.initialize() -> Future<bool>`, `listen(onFinalTranscript)` para dictado on-device y `speak(text)` para respuestas locales.
-- `WakeWordController.start(onWakeWord, onError)`, `stop()`; el detector no se activa hasta instalar un modelo real.
+- `WakeWordController.start(onWakeWord, onError)`, `stop()`; Android usa el canal local de detección. El usuario habilita la escucha por sesión y Gemini Live recibe audio tras el traspaso.
 - `route_intent(message, previous_agent) -> AgentName`.
 - `run_chat_graph(messages, db, previous_agent, user_name) -> AgentState`.
 - Estado de voz: `idle | listening | speaking | error`.

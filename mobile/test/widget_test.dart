@@ -552,6 +552,23 @@ void main() {
         findsOneWidget,
       );
       expect(wakeWord.starts, 0);
+      final wakeToggle = find.widgetWithText(TextButton, 'Activar «Victoria»');
+      await tester.ensureVisible(wakeToggle);
+      await tester.tap(wakeToggle);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(wakeWord.starts, 0);
+      await tester.tap(find.widgetWithText(FilledButton, 'Activar'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(wakeWord.starts, 1);
+      wakeWord.trigger();
+      await tester.pump();
+      expect(liveVoice.listeningStarts, 2);
+      liveVoice.completeTurn();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(wakeWord.starts, 2);
       api.close();
     },
   );

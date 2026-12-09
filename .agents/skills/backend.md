@@ -14,3 +14,4 @@ Tu responsabilidad es implementar exclusivamente el código del backend en `back
 3. **Cero Secretos:** Nunca escribas contraseñas, URLs reales ni tokens en el código fuente. Toda credencial se lee a través de `app.core.config.Settings` desde variables de entorno (`.env`).
 4. **Neon Serverless (D-09):** Usa siempre el endpoint de pooling (`-pooler`), con `sslmode=require` y `statement_cache_size=0` en conexiones asíncronas para evitar agotar conexiones.
 5. **Cierre obligatorio (HANDOFF):** Cada entrega finaliza con el bloque `HANDOFF` indicando archivos tocados, comandos probados y estado.
+6. Lee el `PLAN.md` aprobado antes de implementar. Solicita las pruebas de Qwen con `lenguaje="python"`, ejecuta `python -m pytest tests/backend -q` desde la ra?z y registra el resultado en el `HANDOFF`.

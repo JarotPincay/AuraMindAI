@@ -139,14 +139,6 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
-  flutter_onnxruntime:
-    dependency: transitive
-    description:
-      name: flutter_onnxruntime
-      sha256: "90559bd5bfb8c45164dd23a2df92eea2577b6df27385a2046032b44d17be4a8b"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.10.0"
   flutter_secure_storage:
     dependency: "direct main"
     description:
@@ -826,14 +818,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "15.4.0"
-  wakekit:
-    dependency: "direct main"
-    description:
-      name: wakekit
-      sha256: efb9c2da55be54d306df3fec2837800cf5bafb5044731d3bd7fd5b9b76e2bc5b
-      url: "https://pub.dev"
-    source: hosted
-    version: "0.1.4"
   web:
     dependency: transitive
     description:
@@ -874,6 +858,54 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.1.4"
+  youtube_player:
+    dependency: transitive
+    description:
+      name: youtube_player
+      sha256: e98356b1b55fe6795c0fc460ad71c821b981e6887825e8e3f8754181b652b1cd
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.0.3"
+  youtube_player_android:
+    dependency: transitive
+    description:
+      name: youtube_player_android
+      sha256: fbeccc363e0dae29b5839afb1df48d436e69b3e8cff1cfbd32d529c7bf861d26
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.2"
+  youtube_player_darwin:
+    dependency: transitive
+    description:
+      name: youtube_player_darwin
+      sha256: "0f239aea0f7d127d3619a533f986ef368b71fc3f1116ecd6941547e09fa29b2e"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.3"
+  youtube_player_flutter:
+    dependency: "direct main"
+    description:
+      name: youtube_player_flutter
+      sha256: "996077ffc9422e2ca8999c39338ec7dff187bdfec5ce1fa3ccec6381e0ad07d3"
+      url: "https://pub.dev"
+    source: hosted
+    version: "11.0.0"
+  youtube_player_html:
+    dependency: transitive
+    description:
+      name: youtube_player_html
+      sha256: c5756f5a69e14dc169ee3ef3e47d8a7277801649d9ef2c93f44af4344c3b94c0
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.3"
+  youtube_player_platform_interface:
+    dependency: transitive
+    description:
+      name: youtube_player_platform_interface
+      sha256: ab9e85a9bb367ebb5d9701e962f117aa3affd29a59339bc99c691e13e606276e
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.1.3"
 sdks:
   dart: ">=3.14.0 <4.0.0"
-  flutter: ">=3.47.0"
+  flutter: ">=3.50.0"
