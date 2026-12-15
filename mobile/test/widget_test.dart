@@ -89,6 +89,7 @@ class _FakeGeminiLiveController implements GeminiLiveController {
   int sessionStarts = 0;
   int listeningStarts = 0;
   int listeningStops = 0;
+  bool disposed = false;
   int closes = 0;
   bool? externalAudioConsent;
   LiveTurnCallback? _onTurn;
@@ -130,6 +131,7 @@ class _FakeGeminiLiveController implements GeminiLiveController {
 
   @override
   Future<void> dispose() async {
+    disposed = true;
     closes++;
   }
 
@@ -255,6 +257,12 @@ void main() {
     await tester.pump();
     expect(liveVoice.closes, 1);
     expect(wakeWord.starts, 0);
+    await tester.tap(find.byIcon(Icons.logout_rounded));
+    await tester.pumpAndSettle();
+    expect(liveVoice.disposed, isFalse);
+    expect(liveVoice.closes, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(liveVoice.disposed, isTrue);
     api.close();
   });
 

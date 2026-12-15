@@ -87,6 +87,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _dictationDisclosureAccepted = false;
   bool _isStartingLiveSession = false;
   bool _liveConnected = false;
+  bool _disposing = false;
   bool _voiceMode = true;
   bool _isForeground = true;
   bool _wakeEnabled = false;
@@ -102,12 +103,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _disposing = true;
     WidgetsBinding.instance.removeObserver(this);
     _inputController.dispose();
     _scrollController.dispose();
     unawaited(widget.voice.dispose());
     unawaited(widget.wakeWord.stop());
-    unawaited(widget.liveVoice.dispose());
+    unawaited(widget.liveVoice.close());
     super.dispose();
   }
 
@@ -956,7 +958,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _setVoiceStatus(VoiceStatus status) {
-    if (mounted) setState(() => _voiceStatus = status);
+    if (_disposing || !mounted) return;
+    setState(() => _voiceStatus = status);
     if (status == VoiceStatus.idle) unawaited(_armWakeWord());
     if (status == VoiceStatus.speaking) unawaited(_stopWakeWord());
   }
@@ -1054,6 +1057,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 token: widget.auth.token,
                 query: query,
                 volumePercent: _musicVolumePercent,
+                onAlternative: () {
+                  if (!_voiceMode ||
+                      !_isForeground ||
+                      _openingMicrophone ||
+                      _voiceStatus != VoiceStatus.idle ||
+                      _emergencyDetected) {
+                    return;
+                  }
+                  unawaited(
+                    widget.voice.speak(
+                      'No puedo reproducir ese vídeo aquí. Buscaré otra versión.',
+                      onStatus: _setVoiceStatus,
+                      onError: (_) {},
+                    ),
+                  );
+                },
                 onClose: () => setState(() => _musicQuery = null),
               ),
             ),

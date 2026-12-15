@@ -94,6 +94,12 @@ class _AuraMindAppState extends State<AuraMindApp> {
     unawaited(_restoreSession());
   }
 
+  @override
+  void dispose() {
+    unawaited(_liveVoice.dispose());
+    super.dispose();
+  }
+
   Future<void> _restoreSession() async {
     final session = await widget.auth.restoreSession();
     if (!mounted) return;

@@ -1,0 +1,79 @@
+name: AuraMind Android beta
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - mobile/**
+      - .github/workflows/firebase-beta.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-android-beta
+  cancel-in-progress: false
+
+jobs:
+  beta:
+    if: github.ref == 'refs/heads/main' && vars.FIREBASE_BETA_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: firebase-beta
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+      - name: Verificar la aplicación
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Compilar con la firma de la beta
+        env:
+          KEYSTORE: ${{ secrets.BETA_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.BETA_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.BETA_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.BETA_KEY_ALIAS }}
+        run: |
+          set -eu
+          umask 077
+          : "${KEYSTORE:?}" "${STORE_PASSWORD:?}" "${KEY_PASSWORD:?}" "${KEY_ALIAS:?}"
+          trap 'rm -f "$RUNNER_TEMP/beta.jks" android/key.properties' EXIT
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/beta.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/beta.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+          unset KEYSTORE STORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          flutter build apk --release --no-pub --build-number="$((GITHUB_RUN_NUMBER + 2))" \
+            --dart-define=API_BASE_URL=https://auramindai-production.up.railway.app
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.FIREBASE_SERVICE_ACCOUNT }}
+      - name: Distribuir la beta privada
+        env:
+          APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          TESTERS: ${{ secrets.FIREBASE_TESTERS }}
+        run: |
+          : "${APP_ID:?}" "${TESTERS:?}"
+          npx --yes firebase-tools@15.40.0 appdistribution:distribute \
+            build/app/outputs/flutter-apk/app-release.apk --app "$APP_ID" \
+            --testers "$TESTERS" --release-notes "AuraMind beta #$GITHUB_RUN_NUMBER (${GITHUB_SHA:0:7})" \
+            --non-interactive
