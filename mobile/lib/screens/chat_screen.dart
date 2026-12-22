@@ -22,6 +22,9 @@ import '../services/wake_word_service.dart';
 import '../services/gemini_live_service.dart';
 import '../services/location_sync_service.dart';
 import '../services/music_service.dart';
+
+import 'package:url_launcher/url_launcher.dart';
+
 import '../services/device_schedule.dart';
 import '../widgets/citation_card.dart';
 
@@ -150,6 +153,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _send() async {
     final text = _inputController.text.trim();
     if (text.isEmpty || _isSending) return;
+    final draft = RecordDraft.parse(text);
+    if (draft != null) {
+      _inputController.clear();
+      await _openRecords(draft);
+      return;
+    }
     final schedule = DeviceSchedule.fromText(text);
     if (schedule != null) {
       setState(() {
@@ -159,6 +168,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       });
       _scrollToLatest();
       await _showSchedule(schedule);
+      return;
+    }
+    final spotify = MusicService.spotifySearch(text);
+    if (spotify != null) {
+      var opened = false;
+      try {
+        _musicKey.currentState?.pause();
+        opened = await launchUrl(spotify, mode: LaunchMode.externalApplication);
+      } on PlatformException {
+        opened = false;
+      }
+      if (!mounted) return;
+      if (opened) {
+        if (_inputController.text.trim() == text) _inputController.clear();
+      } else {
+        _showMusicStatus('No se pudo abrir Spotify.');
+      }
       return;
     }
     final music = MusicCommand.fromText(text, hasQueue: _musicQuery != null);
@@ -659,7 +685,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _openRecords() async {
+  Future<void> _openRecords([RecordDraft? draft]) async {
     await _pauseAudioBeforeRoute();
     if (!mounted) return;
     final vitalsRepo =
@@ -669,6 +695,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => RecordsScreen(
+          draft: draft,
           token: widget.auth.token,
           vitalsRepository: vitalsRepo,
           expensesRepository: expensesRepo,
@@ -745,12 +772,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         await _chooseCalendar(schedule);
         return;
       }
-      final seconds = schedule.seconds!;
-      final details = seconds % 60 == 0 ? '${seconds ~/ 60} min' : '$seconds s';
+      final alarm = schedule.kind == ScheduleKind.alarm;
+      final date = alarm ? await _chooseTime(schedule) : null;
+      if (!mounted || !_isForeground || (alarm && date == null)) return;
+      final seconds = schedule.seconds ?? 0;
+      final details = date != null
+          ? _agendaDateTime(date)
+          : seconds % 60 == 0
+          ? '${seconds ~/ 60} min'
+          : '$seconds s';
       final accepted = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Temporizador'),
+          title: Text(alarm ? 'Alarma' : 'Temporizador'),
           content: Text('${schedule.title}\n$details'),
           actions: [
             TextButton(
@@ -765,7 +799,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       );
       if (accepted == true && mounted && _isForeground) {
-        await schedule.openAndroid();
+        await schedule.openAndroid(alarmTime: date);
         if (mounted) {
           _showMusicStatus('Solicitud enviada al reloj de Android.');
         }
@@ -782,7 +816,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _chooseCalendar(DeviceSchedule schedule) async {
+  Future<DateTime?> _chooseTime(DeviceSchedule schedule) async {
     final date =
         schedule.start ??
         await showDialog<DateTime>(
@@ -804,6 +838,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ],
           ),
         );
+    return date;
+  }
+
+  Future<void> _chooseCalendar(DeviceSchedule schedule) async {
+    final date = await _chooseTime(schedule);
     if (!mounted || date == null) return;
     final calendars = await DeviceSchedule.writableCalendars();
     if (!mounted) return;
@@ -1014,7 +1053,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             icon: const Icon(Icons.tune_rounded),
           ),
           IconButton(
-            tooltip: 'Salud y gastos',
+            tooltip: 'Salud, gastos y notas',
             onPressed: _openRecords,
             icon: const Icon(Icons.assignment_outlined),
           ),

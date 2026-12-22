@@ -32,6 +32,37 @@ class _MemoryProfileStore implements TokenStore, ProfileNameStore {
 }
 
 void main() {
+  test('guarda y recupera peso decimal con coma', () async {
+    late Map<String, dynamic> row;
+    final api = ApiClient(
+      baseUrl: 'https://test.example',
+      client: MockClient((request) async {
+        if (request.method == 'POST') {
+          row = {
+            ...jsonDecode(request.body) as Map<String, dynamic>,
+            'id': 'test',
+            'recorded_at': '2026-12-01T00:00:00Z',
+          };
+          return http.Response(jsonEncode(row), 201);
+        }
+        return http.Response(
+          jsonEncode({
+            'vitals': [row],
+          }),
+          200,
+        );
+      }),
+    );
+    final repo = VitalsRepository(api: api);
+    await repo.createVital(
+      token: 'test',
+      type: 'weight',
+      value: '65,5',
+      unit: 'kg',
+    );
+    expect((await repo.fetchVitals(token: 'test')).single.value, '65.5');
+    api.close();
+  });
   test('ApiClient GET sends query parameters and bearer token', () async {
     late http.Request captured;
     final api = ApiClient(

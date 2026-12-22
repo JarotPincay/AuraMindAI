@@ -69,6 +69,20 @@ abstract interface class IMusicService {
 class MusicService implements IMusicService {
   MusicService();
 
+  static Uri? spotifySearch(String text) {
+    final match = RegExp(
+      r'^(?:victoria[, ]+)?(?:pon(?:me)?|busca|reproduce|quiero escuchar)\s+(?:en spotify\s+(.+)|(.+?)\s+en spotify)[.!?]*$',
+      caseSensitive: false,
+    ).firstMatch(text.trim());
+    final query = (match?[1] ?? match?[2])?.trim();
+    if (query == null || query.isEmpty || query.length > 160) return null;
+    return Uri.https(
+      'open.spotify.com',
+      '',
+      null,
+    ).replace(pathSegments: ['search', query]);
+  }
+
   static final _youtubeCommand = RegExp(
     r'^(?:[¡¿]\s*)?(?:hola[, ]+)?(?:victoria[,.!: ]+)?(?:por favor[, ]+)?'
     r'(?:(?:me\s+)?puedes\s+|podr[ií]as\s+)?'

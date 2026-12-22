@@ -58,6 +58,17 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             val title = call.argument<String>("title")?.take(120).orEmpty()
             val intent = when (call.method) {
+                "alarm" -> {
+                    val hour = call.argument<Int>("hour")
+                    val minute = call.argument<Int>("minute")
+                    if (hour != null && hour in 0..23 && minute != null && minute in 0..59) {
+                        Intent(AlarmClock.ACTION_SET_ALARM)
+                            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                            .putExtra(AlarmClock.EXTRA_MESSAGE, title)
+                            .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                    } else null
+                }
                 "timer" -> call.argument<Int>("seconds")?.takeIf { it in 1..86400 }?.let {
                     Intent(AlarmClock.ACTION_SET_TIMER)
                         .putExtra(AlarmClock.EXTRA_LENGTH, it)

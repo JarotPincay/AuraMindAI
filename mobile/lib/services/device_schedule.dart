@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 
-enum ScheduleKind { timer, appointment, agendaToday, agendaWeek }
+enum ScheduleKind { timer, alarm, appointment, agendaToday, agendaWeek }
 
 class DeviceSchedule {
   const DeviceSchedule({
@@ -26,9 +26,11 @@ class DeviceSchedule {
   String get chatReply => isAgenda
       ? 'Consultando tu calendario.'
       : timeChoices.isNotEmpty
-      ? '¿A qué hora te refieres? Elige la hora antes de guardar la cita.'
+      ? '¿A qué hora te refieres? Elige la hora antes de confirmar.'
       : hasTime
       ? 'Revisa los datos antes de confirmar.'
+      : kind == ScheduleKind.alarm
+      ? 'Indica una hora futura, por ejemplo «Pon una alarma a las 07:30».'
       : kind == ScheduleKind.timer
       ? 'Indica cuánto debe esperar el reloj. Por ejemplo: «Pon una alarma en dos minutos».'
       : 'Indica cuándo empieza la cita. Por ejemplo: «Agenda una cita mañana a las 15:00».';
@@ -42,7 +44,7 @@ class DeviceSchedule {
     r'(segundos?|minutos?|horas?)\b',
   );
   static final _clock = RegExp(
-    r'\b(hoy|manana)\s+(?:a las?\s+)?'
+    r'\b(?:(hoy|manana)\s+(?:a las?\s+)?|a las?\s+)'
     r'(\d{1,2}|una|uno|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)'
     r'(?::(\d{2})|\s+y\s+(media|cuarto|\d{1,2}|[a-z]+))?'
     r'(?:\s*(a\.?\s?m\.?|p\.?\s?m\.?|de la (?:manana|madrugada|tarde|noche)|del mediodia))?\b',
@@ -132,17 +134,21 @@ class DeviceSchedule {
       );
     }
     if (timer == null && appointment == null) return null;
-    final kind = timer != null ? ScheduleKind.timer : ScheduleKind.appointment;
+    final kind = timer == null
+        ? ScheduleKind.appointment
+        : request.contains('alarma') && !_relative.hasMatch(request)
+        ? ScheduleKind.alarm
+        : ScheduleKind.timer;
     final relative = _relative.firstMatch(request);
     final clock = _clock.firstMatch(request);
     final seconds = _duration(relative);
-    final (
-      clockTime,
-      timeChoices,
-    ) = kind == ScheduleKind.appointment && seconds == null
+    final (clockTime, timeChoices) =
+        kind != ScheduleKind.timer &&
+            seconds == null &&
+            (kind == ScheduleKind.alarm || clock?[1] != null)
         ? _calendarTime(clock, instant)
         : (null, const <DateTime>[]);
-    final start = kind == ScheduleKind.appointment
+    final start = kind != ScheduleKind.timer
         ? seconds != null
               ? instant.add(Duration(seconds: seconds))
               : clockTime
@@ -207,6 +213,19 @@ class DeviceSchedule {
       hour = hour % 12 + (evening ? 12 : 0);
     }
     if (hour > 23 || minute > 59) return (null, const []);
+    DateTime next(DateTime value) {
+      if (match[1] == null && !value.isAfter(now)) {
+        return DateTime(
+          value.year,
+          value.month,
+          value.day + 1,
+          value.hour,
+          value.minute,
+        );
+      }
+      return value;
+    }
+
     final day = now.day + (match[1] == 'manana' ? 1 : 0);
     if (meridiem == null &&
         hour >= 1 &&
@@ -216,9 +235,12 @@ class DeviceSchedule {
         DateTime(now.year, now.month, day, hour % 12, minute),
         DateTime(now.year, now.month, day, hour % 12 + 12, minute),
       ];
-      return (null, choices.where((choice) => choice.isAfter(now)).toList());
+      return (
+        null,
+        choices.map(next).where((choice) => choice.isAfter(now)).toList(),
+      );
     }
-    final start = DateTime(now.year, now.month, day, hour, minute);
+    final start = next(DateTime(now.year, now.month, day, hour, minute));
     return (start.isAfter(now) ? start : null, const []);
   }
 
@@ -246,13 +268,39 @@ class DeviceSchedule {
         .replaceFirst(RegExp(r'[,.:;!?\s]+$'), '')
         .trim();
     if (title.isEmpty) {
+      if (kind == ScheduleKind.alarm) return 'Alarma de Victoria';
       return kind == ScheduleKind.timer ? 'Recordatorio de Victoria' : 'Cita';
     }
     return title.length > 120 ? title.substring(0, 120) : title;
   }
 
-  Future<void> openAndroid() {
+  Future<void> openAndroid({DateTime? alarmTime}) {
     const channel = MethodChannel('com.auramind.auramind_mobile/schedule');
+    if (kind == ScheduleKind.alarm) {
+      final date = alarmTime ?? start!;
+      final now = DateTime.now();
+      final today = DateTime(
+        now.year,
+        now.month,
+        now.day,
+        date.hour,
+        date.minute,
+      );
+      final next = today.isAfter(now)
+          ? today
+          : DateTime(now.year, now.month, now.day + 1, date.hour, date.minute);
+      if (date != next) {
+        throw PlatformException(
+          code: 'alarm_date',
+          message: 'El reloj solo permite la próxima vez que llegue esa hora. Revisa el día.',
+        );
+      }
+      return channel.invokeMethod<void>('alarm', {
+        'title': title,
+        'hour': date.hour,
+        'minute': date.minute,
+      });
+    }
     return channel.invokeMethod<void>('timer', {
       'title': title,
       'seconds': ?seconds,

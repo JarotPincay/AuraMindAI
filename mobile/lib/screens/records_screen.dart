@@ -1,13 +1,53 @@
 import 'dart:async';
 
+import 'notes_tab.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/api_client.dart';
 import '../data/expenses_repository.dart';
 import '../data/vitals_repository.dart';
 
+class RecordDraft {
+  const RecordDraft(this.type, this.value);
+  final String type;
+  final String value;
+  static RecordDraft? parse(String text) {
+    final match = RegExp(
+      r'^(?:guarda|registra|anota)\s+(?:(?:mi|un|la)\s+)?(peso|glucosa|presión(?: arterial)?|presion(?: arterial)?|temperatura|frecuencia cardíaca|gasto)\s*(?:de|:|es)?\s*(\$?)(\d+(?:[.,/]\d+)?)(?:\s*(kg|mg/dl|mmhg|bpm|°c|usd|dólares))?[.]?$',
+      caseSensitive: false,
+    ).firstMatch(text.trim());
+    if (match == null) return null;
+    final type = switch (match[1]!.toLowerCase()) {
+      'peso' => 'weight',
+      'glucosa' => 'glucose',
+      'temperatura' => 'temperature',
+      'frecuencia cardíaca' => 'heart_rate',
+      'gasto' => 'expense',
+      _ => 'blood_pressure',
+    };
+    const units = {
+      'weight': 'kg',
+      'glucose': 'mg/dl',
+      'temperature': '°c',
+      'heart_rate': 'bpm',
+      'blood_pressure': 'mmhg',
+      'expense': 'usd',
+    };
+    final unit = match[4]?.toLowerCase();
+    if (match[2] == '\$' && type != 'expense') return null;
+    if (unit != null &&
+        unit != units[type] &&
+        !(type == 'expense' && unit == 'dólares')) {
+      return null;
+    }
+    return RecordDraft(type, match[3]!);
+  }
+}
+
 class RecordsScreen extends StatefulWidget {
   const RecordsScreen({
+    this.draft,
     required this.token,
     required this.vitalsRepository,
     required this.expensesRepository,
@@ -15,6 +55,7 @@ class RecordsScreen extends StatefulWidget {
     super.key,
   });
 
+  final RecordDraft? draft;
   final String token;
   final VitalsRepository vitalsRepository;
   final ExpensesRepository expensesRepository;
@@ -61,6 +102,16 @@ class _RecordsScreenState extends State<RecordsScreen> {
   @override
   void initState() {
     super.initState();
+    final draft = widget.draft;
+    if (draft != null) {
+      if (draft.type == 'expense') {
+        _expenseAmountController.text = draft.value;
+        _selectedCategory = 'general';
+      } else {
+        _selectedVitalType = draft.type;
+        _vitalValueController.text = draft.value;
+      }
+    }
     unawaited(_loadAll());
   }
 
@@ -79,16 +130,17 @@ class _RecordsScreenState extends State<RecordsScreen> {
       _error = null;
     });
     try {
-      final results = await Future.wait([
-        widget.vitalsRepository.fetchVitals(token: widget.token),
-        widget.expensesRepository.fetchExpenses(token: widget.token),
+      await Future.wait([
+        widget.vitalsRepository.fetchVitals(token: widget.token).then((rows) {
+          if (mounted) setState(() => _vitals = rows);
+        }),
+        widget.expensesRepository.fetchExpenses(token: widget.token).then((
+          rows,
+        ) {
+          if (mounted) setState(() => _expenses = rows);
+        }),
       ]);
-      if (!mounted) return;
-      setState(() {
-        _vitals = results[0] as List<VitalRecord>;
-        _expenses = results[1] as List<ExpenseRecord>;
-        _isLoading = false;
-      });
+      if (mounted) setState(() => _isLoading = false);
     } on ApiException catch (error) {
       if (!mounted) return;
       if (error.isUnauthorized) {
@@ -121,6 +173,9 @@ class _RecordsScreenState extends State<RecordsScreen> {
         _vitals = [created, ..._vitals];
         _vitalValueController.clear();
         _vitalNotesController.clear();
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Signo vital guardado.')));
       });
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -160,6 +215,8 @@ class _RecordsScreenState extends State<RecordsScreen> {
         _expenses = [created, ..._expenses];
         _expenseAmountController.clear();
         _expenseDescController.clear();
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Gasto guardado.')));
       });
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message);
@@ -178,14 +235,15 @@ class _RecordsScreenState extends State<RecordsScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 2,
+      length: 3,
+      initialIndex: widget.draft?.type == 'expense' ? 1 : 0,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Registros · Salud y Finanzas'),
+          title: const Text('Registros'),
           actions: [
             IconButton(
               tooltip: 'Actualizar',
-              onPressed: _isLoading ? null : _loadAll,
+              onPressed: _isLoading || _isSaving ? null : _loadAll,
               icon: const Icon(Icons.refresh_rounded),
             ),
           ],
@@ -196,32 +254,36 @@ class _RecordsScreenState extends State<RecordsScreen> {
                 icon: Icon(Icons.account_balance_wallet_outlined),
                 text: 'Gastos',
               ),
+              Tab(icon: Icon(Icons.notes), text: 'Notas'),
             ],
           ),
         ),
-        body: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : Column(
-                children: [
-                  if (_error != null)
-                    Container(
-                      width: double.infinity,
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      padding: const EdgeInsets.all(12),
-                      child: Text(
-                        _error!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.onErrorContainer,
-                        ),
-                      ),
-                    ),
-                  Expanded(
-                    child: TabBarView(
-                      children: [_buildVitalsTab(), _buildExpensesTab()],
-                    ),
+        body: Column(
+          children: [
+            if (_isLoading) const LinearProgressIndicator(),
+            if (_error != null)
+              Container(
+                width: double.infinity,
+                color: Theme.of(context).colorScheme.errorContainer,
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  _error!,
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.onErrorContainer,
                   ),
+                ),
+              ),
+            Expanded(
+              child: TabBarView(
+                children: [
+                  _buildVitalsTab(),
+                  _buildExpensesTab(),
+                  NotesTab(token: widget.token),
                 ],
               ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -261,7 +323,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
         ),
         const SizedBox(height: 10),
         FilledButton(
-          onPressed: _isSaving ? null : _saveVital,
+          onPressed: _isLoading || _isSaving ? null : _saveVital,
           child: const Text('Guardar signo vital'),
         ),
         const SizedBox(height: 20),
@@ -311,7 +373,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
         ),
         const SizedBox(height: 10),
         FilledButton(
-          onPressed: _isSaving ? null : _saveExpense,
+          onPressed: _isLoading || _isSaving ? null : _saveExpense,
           child: const Text('Guardar gasto'),
         ),
         const SizedBox(height: 20),
@@ -321,7 +383,9 @@ class _RecordsScreenState extends State<RecordsScreen> {
           ..._expenses.map(
             (e) => Card(
               child: ListTile(
-                title: Text('${e.currency} ${e.amount.toStringAsFixed(2)} · ${e.category}'),
+                title: Text(
+                  '${e.currency} ${e.amount.toStringAsFixed(2)} · ${e.category}',
+                ),
                 subtitle: Text(
                   e.description ??
                       e.expenseDate.toIso8601String().split('T').first,

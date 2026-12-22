@@ -65,7 +65,7 @@ class VitalsRepository {
       'weight',
       'temperature',
     }.contains(type)) {
-      if (double.tryParse(trimmed) == null) {
+      if (double.tryParse(trimmed.replaceAll(',', '.'))?.isFinite != true) {
         return 'El valor debe ser numérico.';
       }
     }
@@ -88,7 +88,9 @@ class VitalsRepository {
     );
     final rawList = response['vitals'];
     if (rawList is! List) {
-      throw const ApiException('El servidor devolvió signos vitales inválidos.');
+      throw const ApiException(
+        'El servidor devolvió signos vitales inválidos.',
+      );
     }
     return rawList
         .whereType<Map<String, dynamic>>()
@@ -109,7 +111,9 @@ class VitalsRepository {
     }
     final response = await api.post('/api/v1/vitals', {
       'type': type,
-      'value': value.trim(),
+      'value': type == 'symptom'
+          ? value.trim()
+          : value.trim().replaceAll(',', '.'),
       'unit': unit.trim(),
       if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
     }, token: token);
