@@ -15,8 +15,83 @@ class MainActivity : FlutterActivity() {
     private var victoriaDetector: VictoriaDetector? = null
     private var deviceCalendar: DeviceCalendar? = null
 
+    private var pendingAudio: MethodChannel.Result? = null
+    private val pickAudio = 4831
+
+    private fun shareWhatsApp(intent: Intent, result: MethodChannel.Result) {
+        try {
+            startActivity(intent.setPackage("com.whatsapp"))
+            result.success(true)
+        } catch (_: ActivityNotFoundException) {
+            result.error("unavailable", "Instala WhatsApp para compartir.", null)
+        } catch (_: SecurityException) {
+            result.error("permission", "Android no permitió compartir el contenido.", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != pickAudio) {
+            super.onActivityResult(requestCode, resultCode, data)
+            return
+        }
+        val result = pendingAudio ?: return
+        pendingAudio = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            result.success(false)
+            return
+        }
+        val mime = try {
+            if (uri.scheme == "content") contentResolver.getType(uri) else null
+        } catch (_: SecurityException) { null }
+        if (mime == null || !mime.startsWith("audio/")) {
+            result.error("invalid", "Selecciona un archivo de audio accesible.", null)
+            return
+        }
+        shareWhatsApp(Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri("Audio", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, result)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger,
+            "com.auramind.auramind_mobile/whatsapp"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "text" -> {
+                    val text = call.argument<String>("text")?.trim()
+                    if (text.isNullOrEmpty()) {
+                        result.error("empty", "Escribe un mensaje.", null)
+                    } else {
+                        shareWhatsApp(Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }, result)
+                    }
+                }
+                "audio" -> {
+                    if (pendingAudio != null) {
+                        result.error("busy", "Hay una selección en curso.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingAudio = result
+                    try {
+                        startActivityForResult(Intent(Intent.ACTION_GET_CONTENT).apply {
+                            type = "audio/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }, pickAudio)
+                    } catch (_: ActivityNotFoundException) {
+                        pendingAudio = null
+                        result.error("unavailable", "No hay un selector de audio.", null)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "com.auramind.auramind_mobile/on_device_speech",

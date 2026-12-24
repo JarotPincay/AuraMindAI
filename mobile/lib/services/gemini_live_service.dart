@@ -8,6 +8,8 @@ import 'package:flutter_sound/flutter_sound.dart';
 import 'package:record/record.dart';
 
 import '../data/chat_repository.dart';
+import '../data/notes_repository.dart';
+import 'massive_spanish.dart';
 import 'device_schedule.dart';
 import 'music_service.dart';
 import 'voice_service.dart';
@@ -25,6 +27,7 @@ abstract interface class GeminiLiveController {
     required VoiceStatusCallback onStatus,
     required ValueChanged<String> onTranscript,
     required LiveTurnCallback onTurn,
+    required void Function(String request, String reply) onNote,
     required VoiceErrorCallback onError,
   });
 
@@ -52,6 +55,7 @@ class GeminiLiveService implements GeminiLiveController {
   ValueChanged<VoiceStatus>? _onStatus;
   ValueChanged<String>? _onTranscript;
   LiveTurnCallback? _onTurn;
+  void Function(String, String)? _onNote;
   VoiceErrorCallback? _onError;
   String? _authToken;
   String? _conversationId;
@@ -61,6 +65,7 @@ class GeminiLiveService implements GeminiLiveController {
   bool _playerOpened = false;
   bool _closing = false;
   bool _disposed = false;
+  final _limit = ListeningLimit();
   bool _processingTurn = false;
   bool _waitingForTranscript = false;
   final Map<String, MusicCommand> _musicCalls = {};
@@ -70,7 +75,7 @@ class GeminiLiveService implements GeminiLiveController {
     encoder: AudioEncoder.pcm16bits,
     sampleRate: 16000,
     numChannels: 1,
-    autoGain: true,
+    autoGain: false,
     echoCancel: true,
     noiseSuppress: true,
     streamBufferSize: 2048,
@@ -84,12 +89,14 @@ class GeminiLiveService implements GeminiLiveController {
     required VoiceStatusCallback onStatus,
     required ValueChanged<String> onTranscript,
     required LiveTurnCallback onTurn,
+    required void Function(String request, String reply) onNote,
     required VoiceErrorCallback onError,
   }) async {
     if (_disposed) throw StateError('La sesión de voz ya fue cerrada.');
     _onStatus = onStatus;
     _onTranscript = onTranscript;
     _onTurn = onTurn;
+    _onNote = onNote;
     _onError = onError;
     _authToken = authToken;
     _conversationId = conversationId;
@@ -176,6 +183,10 @@ class GeminiLiveService implements GeminiLiveController {
     }
 
     final audioStream = await _recorder.startStream(_recordConfig);
+    if (_socket != socket || _closing || _disposed) {
+      await _recorder.stop();
+      return;
+    }
     _recordingSubscription = audioStream.listen(
       (chunk) {
         final activeSocket = _socket;
@@ -189,7 +200,27 @@ class GeminiLiveService implements GeminiLiveController {
       },
       cancelOnError: true,
     );
+    _limit.start(() => unawaited(_endTimedCapture()));
     _onStatus?.call(VoiceStatus.listening);
+  }
+
+  Future<void> _endTimedCapture() async {
+    if (_recordingSubscription == null) return;
+    try {
+      if (_userTranscript.trim().isEmpty) {
+        await _fail(
+          'Micrófono cerrado. No detecté palabras claras. Toca el orbe para reintentar.',
+        );
+      } else {
+        final socket = _socket;
+        await stopListening();
+        if (_socket == socket && !_processingTurn && !_player.isPlaying) {
+          _onStatus?.call(VoiceStatus.idle);
+        }
+      }
+    } on Object {
+      await _fail('No se pudo finalizar la escucha.');
+    }
   }
 
   @override
@@ -245,6 +276,7 @@ class GeminiLiveService implements GeminiLiveController {
   }
 
   Future<void> _stopCapture({required bool sendAudioEnd}) async {
+    _limit.cancel();
     final subscription = _recordingSubscription;
     _recordingSubscription = null;
     try {
@@ -322,7 +354,9 @@ class GeminiLiveService implements GeminiLiveController {
         inputTranscription is Map<String, dynamic>) {
       final text = inputTranscription['text'];
       if (text is String && text.trim().isNotEmpty) {
-        _userTranscript = mergeLiveTranscriptChunk(_userTranscript, text);
+        final merged = mergeLiveTranscriptChunk(_userTranscript, text);
+        if (merged != _userTranscript) _limit.onWords();
+        _userTranscript = merged;
         _onTranscript?.call(_userTranscript);
       }
     }
@@ -440,10 +474,20 @@ class GeminiLiveService implements GeminiLiveController {
         await _handleEmergency(userMessage, safety.reply);
         return;
       }
-      final schedule = DeviceSchedule.fromText(userMessage);
+      final command = MassiveSpanish.command(userMessage);
+      final note = NotesRepository.parse(command);
+      if (note != null) {
+        final reply = await NotesRepository(authToken).add(note);
+        if (_socket != socket) return;
+        _resetTurn();
+        _onStatus?.call(VoiceStatus.idle);
+        _onNote?.call(userMessage, reply);
+        return;
+      }
+      final schedule = DeviceSchedule.fromText(command);
       final musicCommand = schedule == null
           ? _musicCalls.values.firstOrNull ??
-                MusicCommand.fromText(userMessage, hasQueue: false)
+                MusicCommand.fromText(command, hasQueue: false)
           : null;
       final assistantMessage =
           schedule?.chatReply ??
@@ -621,4 +665,36 @@ String mergeLiveTranscriptChunk(String current, String incoming) {
     return '$current$incoming'.trim();
   }
   return '$current $next';
+}
+
+/// El volumen ambiental nunca prolonga la captura.
+class ListeningLimit {
+  Timer? _idle;
+  Timer? _maximum;
+  VoidCallback? _finish;
+
+  void start(VoidCallback finish) {
+    cancel();
+    _finish = finish;
+    _idle = Timer(const Duration(seconds: 12), _expire);
+    _maximum = Timer(const Duration(seconds: 45), _expire);
+  }
+
+  void onWords() {
+    if (_finish == null) return;
+    _idle?.cancel();
+    _idle = Timer(const Duration(seconds: 4), _expire);
+  }
+
+  void _expire() {
+    final finish = _finish;
+    cancel();
+    finish?.call();
+  }
+
+  void cancel() {
+    _finish = null;
+    _idle?.cancel();
+    _maximum?.cancel();
+  }
 }

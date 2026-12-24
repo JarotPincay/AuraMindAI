@@ -103,6 +103,7 @@ class _FakeGeminiLiveController implements GeminiLiveController {
     required VoiceStatusCallback onStatus,
     required ValueChanged<String> onTranscript,
     required LiveTurnCallback onTurn,
+    required void Function(String request, String reply) onNote,
     required VoiceErrorCallback onError,
   }) async {
     sessionStarts++;

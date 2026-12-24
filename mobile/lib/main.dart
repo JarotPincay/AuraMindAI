@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'config/app_config.dart';
@@ -14,12 +16,19 @@ import 'screens/chat_screen.dart';
 import 'screens/sos_screen.dart';
 import 'services/gemini_live_service.dart';
 import 'services/location_sync_service.dart';
+import 'services/massive_spanish.dart';
 import 'services/music_service.dart';
 import 'services/voice_service.dart';
 import 'services/wake_word_service.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks([
+      'MASSIVE 1.1 / SLURP',
+    ], await rootBundle.loadString('assets/massive/NOTICE.txt'));
+  });
+  await MassiveSpanish.load();
   final api = ApiClient(baseUrl: AppConfig.apiBaseUrl);
   unawaited(api.pingHealth());
   runApp(

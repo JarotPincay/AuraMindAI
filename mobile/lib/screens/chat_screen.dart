@@ -10,10 +10,13 @@ import '../core/native_sos.dart';
 import '../data/api_client.dart';
 import '../data/auth_repository.dart';
 import '../data/chat_repository.dart';
+import '../data/notes_repository.dart';
+import '../services/massive_spanish.dart';
 import '../data/expenses_repository.dart';
 import '../data/vitals_repository.dart';
 import '../models/evidence_citation.dart';
 import 'records_screen.dart';
+import 'whatsapp_screen.dart';
 import 'music_screen.dart';
 import 'sos_screen.dart';
 import 'wake_word_calibration_screen.dart';
@@ -159,7 +162,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _openRecords(draft);
       return;
     }
-    final schedule = DeviceSchedule.fromText(text);
+    final command = MassiveSpanish.command(text);
+    final note = NotesRepository.parse(command);
+    if (note != null) {
+      setState(() => _isSending = true);
+      final reply = await NotesRepository(widget.auth.token).add(note);
+      if (!mounted) return;
+      setState(() => _isSending = false);
+      if (_inputController.text.trim() == text) _inputController.clear();
+      _showNoteResult(text, reply);
+      return;
+    }
+    final schedule = DeviceSchedule.fromText(command);
     if (schedule != null) {
       setState(() {
         _inputController.clear();
@@ -187,7 +201,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       return;
     }
-    final music = MusicCommand.fromText(text, hasQueue: _musicQuery != null);
+    final music = MusicCommand.fromText(command, hasQueue: _musicQuery != null);
     if (music != null) {
       _inputController.clear();
       _applyMusicCommand(music);
@@ -565,6 +579,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (mounted) setState(() => _liveTranscript = transcript);
         },
         onTurn: _handleLiveTurn,
+        onNote: (request, reply) {
+          if (!mounted || !_isForeground || !_voiceMode) return;
+          _showNoteResult(request, reply);
+          unawaited(
+            widget.voice.speak(
+              reply,
+              onStatus: _setVoiceStatus,
+              onError: _setVoiceError,
+            ),
+          );
+        },
         onError: _handleLiveError,
       );
       if (!mounted || !_voiceMode || !_isForeground) {
@@ -703,6 +728,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  Future<void> _openWhatsApp() async {
+    await _pauseAudioBeforeRoute();
+    if (!mounted || !_isForeground) return;
+    await Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => const WhatsAppScreen()));
   }
 
   Future<void> _pauseAudioBeforeRoute() async {
@@ -936,6 +968,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _handleVoiceError(String message) {
     _setVoiceError(message);
+  }
+
+  void _showNoteResult(String request, String reply) {
+    setState(() {
+      _liveTranscript = _voiceMode ? reply : '';
+      _messages.add(_ChatMessage(text: request, isUser: true));
+      _messages.add(_ChatMessage(text: reply, isUser: false));
+    });
+    _scrollToLatest();
   }
 
   void _handleLiveTurn(String userMessage, LiveTurnResult result) {
@@ -1392,6 +1433,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                if (defaultTargetPlatform == TargetPlatform.android)
+                  IconButton(
+                    tooltip: 'Compartir por WhatsApp',
+                    onPressed: _isSending ? null : _openWhatsApp,
+                    icon: const Icon(Icons.share_outlined),
+                  ),
                 Expanded(
                   child: TextField(
                     controller: _inputController,

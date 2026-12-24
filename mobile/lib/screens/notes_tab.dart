@@ -1,6 +1,5 @@
-import 'dart:convert';
+import '../data/notes_repository.dart';
 
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 class NotesTab extends StatefulWidget {
@@ -12,9 +11,8 @@ class NotesTab extends StatefulWidget {
 
 class _NotesTabState extends State<NotesTab>
     with AutomaticKeepAliveClientMixin {
-  static const storage = FlutterSecureStorage();
+  late final repository = NotesRepository(widget.token);
   final input = TextEditingController();
-  late final String storageKey;
   List<String>? notes;
   int? editing;
   bool saving = false;
@@ -38,14 +36,7 @@ class _NotesTabState extends State<NotesTab>
 
   Future<void> load() async {
     try {
-      final payload = widget.token.split('.')[1];
-      final subject = jsonDecode(
-        utf8.decode(base64Url.decode(base64Url.normalize(payload))),
-      )['sub'];
-      if (subject is! String || subject.isEmpty) throw const FormatException();
-      storageKey = 'auramind_notes_$subject';
-      final raw = await storage.read(key: storageKey);
-      final values = List<String>.from(jsonDecode(raw ?? '[]'));
+      final values = await repository.read();
       if (mounted) setState(() => notes = values);
     } catch (_) {
       if (mounted) {
@@ -60,7 +51,7 @@ class _NotesTabState extends State<NotesTab>
   Future<void> save(List<String> next) async {
     setState(() => saving = true);
     try {
-      await storage.write(key: storageKey, value: jsonEncode(next));
+      await repository.write(next);
       if (!mounted) return;
       setState(() {
         error = null;
