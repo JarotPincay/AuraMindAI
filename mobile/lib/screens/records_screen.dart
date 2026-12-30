@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'notes_tab.dart';
+import 'medicines_tab.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -47,6 +48,7 @@ class RecordDraft {
 
 class RecordsScreen extends StatefulWidget {
   const RecordsScreen({
+    this.openMedicines = false,
     this.draft,
     required this.token,
     required this.vitalsRepository,
@@ -56,6 +58,7 @@ class RecordsScreen extends StatefulWidget {
   });
 
   final RecordDraft? draft;
+  final bool openMedicines;
   final String token;
   final VitalsRepository vitalsRepository;
   final ExpensesRepository expensesRepository;
@@ -235,8 +238,12 @@ class _RecordsScreenState extends State<RecordsScreen> {
   @override
   Widget build(BuildContext context) {
     return DefaultTabController(
-      length: 3,
-      initialIndex: widget.draft?.type == 'expense' ? 1 : 0,
+      length: 4,
+      initialIndex: widget.openMedicines
+          ? 3
+          : widget.draft?.type == 'expense'
+          ? 1
+          : 0,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Registros'),
@@ -248,6 +255,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
             ),
           ],
           bottom: const TabBar(
+            labelPadding: EdgeInsets.symmetric(horizontal: 2),
             tabs: [
               Tab(icon: Icon(Icons.favorite_outline_rounded), text: 'Salud'),
               Tab(
@@ -255,6 +263,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
                 text: 'Gastos',
               ),
               Tab(icon: Icon(Icons.notes), text: 'Notas'),
+              Tab(icon: Icon(Icons.medication_outlined), text: 'Medicinas'),
             ],
           ),
         ),
@@ -279,6 +288,7 @@ class _RecordsScreenState extends State<RecordsScreen> {
                   _buildVitalsTab(),
                   _buildExpensesTab(),
                   NotesTab(token: widget.token),
+                  const MedicinesTab(),
                 ],
               ),
             ),

@@ -162,6 +162,12 @@ async def create_live_session(
         "Ante señales de peligro inmediato, indica con calma que contacte los "
         "servicios de emergencia locales o a una persona de confianza; nunca "
         "afirmes que AuraMind llamó o envió una alerta."
+        "\nEn Android, AuraMind procesa la transcripción al terminar el turno para "
+        "consultar la agenda, crear reuniones y configurar alarmas o recordatorios. "
+        "Victoria lee la agenda y pide por voz los datos de citas y medicinas. "
+        "Nunca remitas a una pantalla o botón. Si no entendiste la petición, "
+        "pide reformularla como «Lee mi agenda» o «Agrega una medicina». "
+        "No afirmes que se guardó algo ni inventes eventos."
     )
     tools = _LIVE_MUSIC_TOOLS if request.music_controls else []
     if tools:

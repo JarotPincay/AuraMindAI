@@ -148,13 +148,17 @@ class VoiceService {
     final languages = languagesValue is List
         ? languagesValue.map((language) => language.toString().toLowerCase())
         : const <String>[];
-    final supported = languages.toSet();
-    final locale = const [
-      'es-ec',
-      'es-mx',
-      'es-es',
-    ].firstWhere(supported.contains, orElse: () => '');
-    if (locale.isEmpty) return false;
+    final supported = languages
+        .map((language) => language.replaceAll('_', '-'))
+        .toSet();
+    final locale = ['es-ec', 'es-mx', 'es-es', ...supported]
+        .where(
+          (code) =>
+              supported.contains(code) &&
+              (code == 'es' || code.startsWith('es-')),
+        )
+        .firstOrNull;
+    if (locale == null) return false;
 
     final result = await _tts.setLanguage(locale);
     if (result != 1) return false;

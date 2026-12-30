@@ -1,10 +1,35 @@
 import 'package:auramind_mobile/screens/whatsapp_screen.dart';
+import 'package:auramind_mobile/services/whatsapp_request.dart';
 import 'package:auramind_mobile/services/gemini_live_service.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 void main() {
+  testWidgets('prepara el mensaje y pide elegir el chat', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: WhatsAppScreen(
+          request: WhatsAppRequest.parse('Manda WhatsApp a Ana: Ya llegué'),
+        ),
+      ),
+    );
+    expect(find.text('Ya llegué'), findsOneWidget);
+    expect(find.textContaining('chat de Ana'), findsOneWidget);
+  });
+  test('WhatsApp separa contacto, mensaje y solicitud de grabación', () {
+    final draft = WhatsAppRequest.parse(
+      'Victoria, envía un mensaje a Ana por WhatsApp: Voy en camino.',
+    )!;
+    expect(draft.recipient, 'Ana');
+    expect(draft.text, 'Voy en camino.');
+    expect(draft.audio, isFalse);
+    final voice = WhatsAppRequest.parse('Manda un audio por WhatsApp a Luis')!;
+    expect(voice.audio, isTrue);
+    expect(voice.recipient, 'Luis');
+    expect(WhatsAppRequest.parse('No mandes WhatsApp a Ana'), isNull);
+    expect(WhatsAppRequest.parse('¿Cómo envío un audio por WhatsApp?'), isNull);
+  });
   testWidgets('corta ruido sin palabras y respeta la cancelación', (
     tester,
   ) async {

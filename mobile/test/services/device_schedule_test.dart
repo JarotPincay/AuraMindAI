@@ -1,8 +1,98 @@
 import 'package:auramind_mobile/services/device_schedule.dart';
 import 'package:auramind_mobile/services/music_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/services.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('consulta sin fecha y reuniones con descripción libre', () {
+    final now = DateTime(2026, 12, 29, 10);
+    for (final text in [
+      'Victoria, revisa mi calendario',
+      '¿Qué agendas existen?',
+      'Lee mi agenda',
+      '¿Qué tengo agendado?',
+    ]) {
+      final agenda = DeviceSchedule.fromText(text, now: now)!;
+      expect(agenda.isAgenda, isTrue);
+      expect(agenda.start, now);
+      expect(agenda.end, DateTime(2027, 1, 5));
+    }
+    final event = DeviceSchedule.fromText(
+      'Agéndame revisión dental mañana a las 15:00',
+      now: now,
+    )!;
+    expect(event.title, 'revisión dental');
+    expect(
+      DeviceSchedule.fromText(
+        'Agéndame para mañana una reunión a las tres de la tarde',
+        now: now,
+      )?.start,
+      DateTime(2026, 12, 30, 15),
+    );
+    expect(
+      DeviceSchedule.fromText(
+        'Agenda una cita pasado mañana a las 15:00',
+        now: now,
+      )?.start,
+      DateTime(2026, 12, 31, 15),
+    );
+    expect(event.start, DateTime(2026, 12, 30, 15));
+    expect(DeviceSchedule.fromText('No agendes nada mañana'), isNull);
+  });
+
+  test('medicinas diarias requieren un evento verificado en Android', () async {
+    expect(
+      DeviceSchedule.fromText('Abre mis medicinas')?.kind,
+      ScheduleKind.medicines,
+    );
+    final dose = DeviceSchedule.fromText(
+      'Recuérdame tomar mi medicina todos los días a las siete de la mañana',
+      now: DateTime(2026, 12, 29, 15),
+    )!;
+    expect(dose.daily, isTrue);
+    expect(dose.start, DateTime(2026, 12, 30, 7));
+    const channel = MethodChannel('com.auramind.auramind_mobile/calendar');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.arguments['daily'], isTrue);
+      expect(call.arguments['medicine'], isTrue);
+      return call.arguments['calendar'] == 4 ? 123 : 0;
+    });
+    expect(await dose.saveAppointment(4, dose.start!), 123);
+    await expectLater(
+      dose.saveAppointment(5, dose.start!),
+      throwsA(isA<PlatformException>()),
+    );
+  });
+  test('reunión pendiente y agenda de mañana al cambiar de año', () {
+    final now = DateTime(2026, 12, 31, 18);
+    final meeting = DeviceSchedule.fromText(
+      'Quiero que me agendes una reunión para mañana',
+      now: now,
+    )!;
+    expect(meeting.pendingDay, DateTime(2027));
+    expect(meeting.title, 'Reunión');
+    expect(meeting.start, isNull);
+    final agenda = DeviceSchedule.fromText('¿Qué tengo mañana?', now: now)!;
+    expect(agenda.start, DateTime(2027));
+    expect(agenda.end, DateTime(2027, 1, 2));
+  });
+
+  test('recordatorio a hora fija usa la próxima alarma local', () {
+    for (final hour in [6, 8]) {
+      final alarm = DeviceSchedule.fromText(
+        'Recuérdame tomarme una pastilla a las 7 de la mañana',
+        now: DateTime(2026, 12, 8, hour),
+      )!;
+      expect(alarm.kind, ScheduleKind.alarm);
+      expect(alarm.title, 'tomarme una pastilla');
+      expect(alarm.start, DateTime(2026, 12, hour == 6 ? 8 : 9, 7));
+    }
+  });
+
   test('convierte un recordatorio hablado en temporizador con etiqueta', () {
     final request = DeviceSchedule.fromText(
       'Victoria, ponme una alarma en dos minutos con un recordatorio para tomar agua.',

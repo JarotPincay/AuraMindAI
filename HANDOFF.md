@@ -129,3 +129,36 @@ Hay cambios sin commit en `backend/`, `db/`, `contracts/` y `tests/`, además de
 - Validación local adicional: `pytest tests/backend -q` — 53 aprobadas; desde `mobile/`, Flutter analyze sin problemas y 17 pruebas aprobadas. El SDK está en `C:\src\flutter\bin\flutter.bat`, no en `PATH`.
 - Se verificó la configuración JSON de Daytona sin revelar valores. No se usó Daytona para ejecutar el proyecto ni `.agents/mcp_qwen_tester.py`: el tester envía el código recibido a Groq/Qwen. Se ejecutaron las pruebas localmente para no transmitir código ni credenciales.
 - Render pudo instalar dependencias, pero el proceso falló al importar `EmailStr` porque faltaba `email-validator`. Se añadió `email-validator>=2.2.0,<3.0.0` a `backend/requirements.txt`; `tests/backend/test_auth.py` aprobó (2) y `backend.app.main` importa correctamente. Falta commit/push y redeploy para verificar el arranque en Render.
+
+## Despliegue de AuraMind en Railway · 9 de diciembre de 2026
+
+**Objetivo.** Usar AuraMind por Wi-Fi o datos móviles con la PC apagada.
+
+- GitHub tiene la versión de voz, música, calendario y registros en `JarotPincay/AuraMindAI`, rama `main`. El último commit subido es `fd0be69`. El `requirements.txt` de raíz contiene las 19 dependencias que Railpack necesita durante su instalación aislada. Se verificó que se puede leer sin la carpeta `backend`, y el último log de Railway ya llegó al arranque de FastAPI.
+- El arranque en Railway falla con `socket.gaierror: [Errno -2] Name or service not known` mientras `asyncpg` intenta conectarse. El backend local respondió `ok`, con Neon conectado y el hostname del pooler resolviendo por DNS. Queda corregir y aplicar la variable de Railway. Este diagnóstico no motivó otro push.
+- El APK que está instalado apunta a `http://127.0.0.1:8000` mediante USB. El dominio HTTPS de Railway todavía no está verificado.
+
+### Para retomar
+
+1. En **Variables** del servicio y entorno de Railway, verificar `DATABASE_URL` y pegar el valor de la conexión pooled del mismo Neon que funciona localmente. Conservar rama, base y rol. Aplicar los cambios con **Deploy**. Mantener `DATABASE_URL`, `JWT_SECRET` y las claves de proveedores fuera de Git y de los logs.
+2. Verificar **Branch** `main`, **Root Directory** vacío o `/`, **Build Command** vacío y **Start Command** `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`. Confirmar el arranque y probar `/health` por HTTPS en el dominio del servicio. Esperar `status=ok` y `database.connected=true`.
+3. Confirmar el proveedor de chat escrito para Railway. El Ollama local de la PC no estará disponible con la PC apagada. Decidir dónde alojar Ollama o qué proveedor remoto configurar con el consentimiento correspondiente. Verificar también la voz de Gemini Live y la búsqueda de YouTube con las variables del servicio.
+4. Desde `mobile/`, compilar el APK firmado de beta con el dominio HTTPS confirmado. Probar con datos móviles y la PC apagada usando una cuenta de prueba y datos ficticios. Revisar inicio de sesión, chat escrito, voz, registros y música.
+
+```powershell
+& 'C:\src\flutter\bin\flutter.bat' build apk --release '--dart-define=API_BASE_URL=https://<dominio-de-railway>'
+```
+
+## HANDOFF · 2026-12-29 · T-10 · Fábrica de software y QA local
+
+- Codex aplicó las tres guías de `.agents/skills/` y registró el flujo en `AGENTS.md` y `PLAN.md`. No se invocaron Claude ni Gemini como agentes de desarrollo. El alcance de esta entrega fue verificar la implementación existente de voz sin cambiar la aplicación.
+- Inicié Ollama en loopback. `.agents/qwen_local.py` invoca directamente `generar_pruebas_qwen` de `.agents/mcp_qwen_tester.py`. Se preservaron las modificaciones previas del tester. Ante respuestas con formato inválido, se añadió un esquema de salida para Ollama, manteniendo las comprobaciones de código. Se verificaron tres casos con un cliente simulado y dos generaciones reales con `qwen3:4b`. No se probaron proveedores remotos ni el transporte MCP.
+- Ejecuté `python .agents/qwen_local.py` con `python backend/app/agents/victoria_prompt.py` y `dart mobile/lib/services/voice_calendar.dart` más los objetivos de T-10. La salida se revisó antes de ejecutar. En `tests/backend/test_qwen_victoria.py` se reforzaron los casos de nombres y se agregó el límite de confirmación del calendario. En `mobile/test/services/qwen_voice_calendar_test.dart` se corrigieron imports y constructor y se comprobó que aclarar la hora conserva la fecha sin confirmar.
+- Desde la raíz con el Python de `.venv`, `python -m pytest tests/backend/test_qwen_victoria.py -q` pasó 4 casos y `python -m pytest tests/backend -q` pasó 64, con 17 advertencias. Desde `mobile/`, `flutter test test/services/qwen_voice_calendar_test.dart --no-pub` pasó 2 casos, `flutter analyze --no-pub` no encontró problemas y `flutter test --no-pub` pasó 88 casos.
+- Pendiente de T-10: conversación hablada real con el Redmi. Esta verificación automatizada no creó citas ni modificó datos de usuarios.
+
+## HANDOFF · 2026-12-30 · AuraMind 1.0.4
+
+- Integración de los cambios de calendario, medicinas, voz, WhatsApp y pruebas locales. Versión en `mobile/pubspec.yaml` 1.0.4+7. GitHub Actions asigna el número de compilación de distribución.
+- `python -m pytest tests/backend -q` pasó 64 pruebas con 17 advertencias. En mobile, `flutter analyze --no-pub` sin problemas y `flutter test --no-pub` pasó 88 pruebas. Railway respondió HTTP 200 en /health con la base conectada.
+- La publicación en main activa el APK firmado de Firebase App Distribution con la API de producción. Comprobar el resultado en Actions. Una instalación local con firma de depuración puede impedir la actualización directa.

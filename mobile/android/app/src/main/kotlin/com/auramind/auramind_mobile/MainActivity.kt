@@ -48,6 +48,10 @@ class MainActivity : FlutterActivity() {
             result.error("invalid", "Selecciona un archivo de audio accesible.", null)
             return
         }
+        shareAudio(uri, mime, result)
+    }
+
+    private fun shareAudio(uri: android.net.Uri, mime: String, result: MethodChannel.Result) {
         shareWhatsApp(Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -71,6 +75,18 @@ class MainActivity : FlutterActivity() {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, text)
                         }, result)
+                    }
+                }
+                "recording" -> {
+                    val name = call.argument<String>("name").orEmpty()
+                    val file = java.io.File(cacheDir, "whatsapp/$name")
+                    if (!name.matches(Regex("[0-9]+[.]m4a")) || file.length() == 0L) {
+                        result.error("invalid", "No se encontró la grabación.", null)
+                    } else {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                            this, "$packageName.voicefiles", file
+                        )
+                        shareAudio(uri, "audio/mp4", result)
                     }
                 }
                 "audio" -> {

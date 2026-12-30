@@ -1,6 +1,13 @@
 import 'package:flutter/services.dart';
 
-enum ScheduleKind { timer, alarm, appointment, agendaToday, agendaWeek }
+enum ScheduleKind {
+  timer,
+  alarm,
+  appointment,
+  agendaToday,
+  agendaWeek,
+  medicines,
+}
 
 class DeviceSchedule {
   const DeviceSchedule({
@@ -8,6 +15,9 @@ class DeviceSchedule {
     required this.title,
     this.seconds,
     this.start,
+    this.pendingDay,
+    this.medicine = false,
+    this.daily = false,
     this.end,
     this.timeChoices = const [],
   });
@@ -16,6 +26,10 @@ class DeviceSchedule {
   final String title;
   final int? seconds;
   final DateTime? start;
+  final DateTime? pendingDay;
+  final bool medicine;
+  final bool daily;
+  static const medicinePrefix = 'Medicina · ';
   final DateTime? end;
   final List<DateTime> timeChoices;
   bool get isAgenda =>
@@ -23,8 +37,12 @@ class DeviceSchedule {
 
   bool get hasTime => seconds != null || start != null;
 
-  String get chatReply => isAgenda
+  String get chatReply => kind == ScheduleKind.medicines
+      ? 'Abriendo Medicinas.'
+      : isAgenda
       ? 'Consultando tu calendario.'
+      : pendingDay != null
+      ? 'Elige la hora de inicio en pantalla.'
       : timeChoices.isNotEmpty
       ? '¿A qué hora te refieres? Elige la hora antes de confirmar.'
       : hasTime
@@ -36,8 +54,8 @@ class DeviceSchedule {
       : 'Indica cuándo empieza la cita. Por ejemplo: «Agenda una cita mañana a las 15:00».';
 
   static final _prefix = RegExp(
-    r'^[¡¿\s]*(?:victoria[,.:!¡¿\s]+)?(?:por favor[,\s]+)?'
-    r'(?:(?:me\s+)?(?:puedes|podrias)\s+)?',
+    r'^[¡¿\s]*(?:(?:hola|oye)[,\s]+)?(?:victoria[,.:!¡¿\s]+)?(?:por favor[,\s]+)?'
+    r'(?:(?:me\s+)?(?:puedes|podrias)\s+|(?:quiero|necesito) que (?:me )?)?',
   );
   static final _relative = RegExp(
     r'\b(?:en|dentro de)\s+(\d{1,5}|[a-z]+(?: y [a-z]+)?)\s+'
@@ -51,15 +69,20 @@ class DeviceSchedule {
   );
   static final _timer = RegExp(
     r'^(?:pon(?:me|er)?|programa(?:me|r)?|crea(?:me|r)?|configura(?:me|r)?)\s+'
-    r'(?:una?\s+)?(?:alarma|temporizador|recordatorio)\b|^recuerdame\b',
+    r'(?:una?\s+)?(?:alarma|temporizador|recordatorio)\b|^(?:recuerdame|recordarme|recuerdes)\b',
   );
   static final _appointment = RegExp(
-    r'^(?:agenda(?:me|r)?|registra(?:me|r)?|crea(?:me|r)?|programa(?:me|r)?)\s+'
-    r'(?:una?\s+)?(?:cita|evento|reunion)\b',
+    r'^(?:agend(?:a(?:me|r|rme)?|es?)|agrega(?:me|r)?|anade(?:me)?|registra(?:me|r)?|crea(?:me|r)?|programa(?:me|r)?)\s+'
+    r'(?:(?:en el|al|en mi) calendario (?:de google )?)?'
+    r'(?:(?:una?|la|el|mi)\s+)?(?:cita|evento|reunion|consulta|turno)\b'
+    r'|^(?:agendame|agendar|agendarme|agendes|agendemos|agende|agenda)(?=\s+)(?!\s+(?:de |semanal|(?:para )?(?:hoy|manana|esta semana)[.?!]*$))'
+    r'|^(?:anota|guarda|pon|agrega|anade)(?:me|r)? (?:en |al )(?:mi |el )?(?:calendario|agenda|google calendar)\b',
   );
   static final _agenda = RegExp(
-    r'^(?:(?:muestra(?:me)?|consulta|revisa|lee|dime)\s+)?(?:mi\s+)?(?:agenda|calendario|citas|eventos)\b'
-    r'|^que\s+(?:tengo\s+(?:para\s+)?(?:hoy|esta semana)|(?:citas|eventos|actividades)\s+(?:tengo|hay))\b',
+    r'^(?:(?:muestra(?:me)?|consultar?|revisar?|lee(?:me)?|ver|abre|dime)\s+)?(?:(?:mi|mis|el|la|las|los)\s+)?(?:agendas?|calendario|google calendar|citas|eventos|reuniones)\b'
+    r'|^(?:dime |revisa )?(?:que|cuales) (?:agendas?|citas|reuniones|eventos|compromisos|actividades) (?:tengo|hay|existen|estan)\b'
+    r'|^(?:dime )?que (?:tengo (?:agendado|programado)|(?:hay|tengo) en (?:mi |el |la )?(?:agenda|calendario))\b'
+    r'|^que\s+(?:tengo\s+(?:para\s+)?(?:hoy|manana|esta semana)|(?:citas|eventos|actividades)\s+(?:tengo|hay))\b',
   );
   static const _calendarChannel = MethodChannel(
     'com.auramind.auramind_mobile/calendar',
@@ -103,14 +126,42 @@ class DeviceSchedule {
         .replaceAll('ú', 'u')
         .replaceAll('ñ', 'n');
     final offset = _prefix.matchAsPrefix(normalized)!.end;
-    final request = normalized.substring(offset);
+    // Keep the date beside the time when the subject comes between them.
+    final separated = RegExp(
+      r'\b(?:para )?(hoy|ma[nñ]ana) (.+?) (a las? )',
+      caseSensitive: false,
+    );
+    String moveDay(String input) => input.replaceFirstMapped(
+      separated,
+      (m) => '${m[2]} ${m[1]} ${m[3]}',
+    );
+    final request = moveDay(normalized.substring(offset));
+    final source = moveDay(original.substring(offset));
     final timer = _timer.matchAsPrefix(request);
     final appointment = _appointment.matchAsPrefix(request);
     final instant = now ?? DateTime.now();
-    if (timer == null &&
-        appointment == null &&
-        _agenda.hasMatch(request) &&
-        RegExp(r'\b(?:hoy|dia|semana)\b').hasMatch(request)) {
+    final afterTomorrow = request.contains('pasado manana');
+    if (RegExp(
+      r'^(?:(?:abre|muestrame|revisa|ver) )?(?:mis )?(?:medicinas|medicamentos)[.?!]*$',
+    ).hasMatch(request)) {
+      return const DeviceSchedule(
+        kind: ScheduleKind.medicines,
+        title: 'Medicinas',
+      );
+    }
+    if (timer == null && appointment == null && _agenda.hasMatch(request)) {
+      final upcoming = !RegExp(r'\b(?:hoy|dia|semana|manana)\b')
+          .hasMatch(request);
+      if (upcoming) {
+        return DeviceSchedule(
+          kind: ScheduleKind.agendaWeek,
+          title: 'Agenda · próximos 7 días',
+          start: instant,
+          end: DateTime(instant.year, instant.month, instant.day + 7),
+        );
+      }
+      final tomorrow =
+          RegExp(r'\bmanana\b').hasMatch(request) && !request.contains('hoy');
       final week = RegExp(r'\bsemana\b').hasMatch(request);
       final lastWeek = RegExp(r'\bsemana\s+pasada\b').hasMatch(request);
       final nextWeek = RegExp(
@@ -125,28 +176,51 @@ class DeviceSchedule {
                     : lastWeek
                     ? -7
                     : 0)
-          : instant.day;
+          : instant.day +
+                (afterTomorrow
+                    ? 2
+                    : tomorrow
+                    ? 1
+                    : 0);
       return DeviceSchedule(
         kind: week ? ScheduleKind.agendaWeek : ScheduleKind.agendaToday,
-        title: week ? 'Agenda de la semana' : 'Agenda de hoy',
+        title: week
+            ? 'Agenda de la semana'
+            : afterTomorrow
+            ? 'Agenda de pasado mañana'
+            : tomorrow
+            ? 'Agenda de mañana'
+            : 'Agenda de hoy',
         start: DateTime(instant.year, instant.month, day),
         end: DateTime(instant.year, instant.month, day + (week ? 7 : 1)),
       );
     }
     if (timer == null && appointment == null) return null;
-    final kind = timer == null
-        ? ScheduleKind.appointment
-        : request.contains('alarma') && !_relative.hasMatch(request)
-        ? ScheduleKind.alarm
-        : ScheduleKind.timer;
     final relative = _relative.firstMatch(request);
     final clock = _clock.firstMatch(request);
+    final daily = RegExp(r'\b(?:todos los dias|cada dia|diariamente)\b')
+        .hasMatch(request);
+    final medicine =
+        RegExp(
+          r'\b(?:medicina|medicamento|pastilla|medicacion|tableta|capsula)\b',
+        ).hasMatch(request) &&
+        (daily || timer == null || request.contains('calendario'));
+    final kind = timer == null || medicine
+        ? ScheduleKind.appointment
+        : relative == null &&
+              (timer[0]!.contains('alarma') ||
+                  (clock != null && !timer[0]!.contains('temporizador')))
+        ? ScheduleKind.alarm
+        : ScheduleKind.timer;
+    final dayOnly = appointment != null && clock == null && relative == null
+        ? RegExp(r'\b(?:para )?(hoy|manana)[.!?]*$').firstMatch(request)
+        : null;
     final seconds = _duration(relative);
     final (clockTime, timeChoices) =
         kind != ScheduleKind.timer &&
             seconds == null &&
-            (kind == ScheduleKind.alarm || clock?[1] != null)
-        ? _calendarTime(clock, instant)
+            (kind == ScheduleKind.alarm || clock?[1] != null || medicine)
+        ? _calendarTime(clock, instant, afterTomorrow: afterTomorrow)
         : (null, const <DateTime>[]);
     final start = kind != ScheduleKind.timer
         ? seconds != null
@@ -154,14 +228,32 @@ class DeviceSchedule {
               : clockTime
         : null;
     final title = _title(
-      original.substring(offset),
+      source,
       (timer ?? appointment!).end,
-      relative ?? clock,
+      relative ?? clock ?? dayOnly,
       kind,
     );
     return DeviceSchedule(
       kind: kind,
-      title: title,
+      medicine: medicine,
+      daily: daily && medicine,
+      pendingDay: dayOnly == null
+          ? null
+          : DateTime(
+              instant.year,
+              instant.month,
+              instant.day +
+                  (afterTomorrow
+                      ? 2
+                      : dayOnly[1] == 'manana'
+                      ? 1
+                      : 0),
+            ),
+      title: medicine
+          ? medicinePrefix + title
+          : title == 'Cita' && appointment?[0]?.endsWith('reunion') == true
+          ? 'Reunión'
+          : title,
       seconds: kind == ScheduleKind.timer ? seconds : null,
       start: start,
       timeChoices: timeChoices,
@@ -190,8 +282,9 @@ class DeviceSchedule {
 
   static (DateTime?, List<DateTime>) _calendarTime(
     RegExpMatch? match,
-    DateTime now,
-  ) {
+    DateTime now, {
+    bool afterTomorrow = false,
+  }) {
     if (match == null) return (null, const []);
     final hourText = match[2]!;
     var hour = int.tryParse(hourText) ?? _numberWords[hourText]!;
@@ -226,7 +319,13 @@ class DeviceSchedule {
       return value;
     }
 
-    final day = now.day + (match[1] == 'manana' ? 1 : 0);
+    final day =
+        now.day +
+        (afterTomorrow
+            ? 2
+            : match[1] == 'manana'
+            ? 1
+            : 0);
     if (meridiem == null &&
         hour >= 1 &&
         hour <= 12 &&
@@ -265,7 +364,10 @@ class DeviceSchedule {
           ),
           '',
         )
-        .replaceFirst(RegExp(r'[,.:;!?\s]+$'), '')
+        .replaceFirst(
+          RegExp(r'(?:\s+para)?[,.:;!?\s]*$', caseSensitive: false),
+          '',
+        )
         .trim();
     if (title.isEmpty) {
       if (kind == ScheduleKind.alarm) return 'Alarma de Victoria';
@@ -313,13 +415,21 @@ class DeviceSchedule {
       ) ??
       const [];
 
-  Future<void> saveAppointment(int calendar, DateTime selectedTime) async {
+  static Future<void> viewEvent(int id) =>
+      _calendarChannel.invokeMethod<void>('viewEvent', {'id': id});
+
+  Future<int> saveAppointment(int calendar, DateTime selectedTime) async {
     final id = await _calendarChannel.invokeMethod<int>('saveAppointment', {
       'calendar': calendar,
+      'medicine': medicine,
+      'daily': daily,
       'title': title,
       'start': selectedTime.millisecondsSinceEpoch,
     });
-    if (id == null) throw PlatformException(code: 'calendar_unavailable');
+    if (id == null || id <= 0) {
+      throw PlatformException(code: 'calendar_unavailable');
+    }
+    return id;
   }
 
   Future<List<Map<Object?, Object?>>> loadAgenda() async =>

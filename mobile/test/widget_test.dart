@@ -1,5 +1,10 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
+import 'package:auramind_mobile/services/device_schedule.dart';
+import 'package:auramind_mobile/services/voice_calendar.dart';
+import 'package:auramind_mobile/services/whatsapp_request.dart';
+
 import 'package:auramind_mobile/data/api_client.dart';
 import 'package:auramind_mobile/data/auth_repository.dart';
 import 'package:auramind_mobile/data/chat_repository.dart';
@@ -93,6 +98,8 @@ class _FakeGeminiLiveController implements GeminiLiveController {
   int closes = 0;
   bool? externalAudioConsent;
   LiveTurnCallback? _onTurn;
+  late void Function(String, DeviceSchedule?) deliverSchedule;
+  late bool Function() waiting;
   VoiceStatusCallback? _onStatus;
 
   @override
@@ -104,12 +111,17 @@ class _FakeGeminiLiveController implements GeminiLiveController {
     required ValueChanged<String> onTranscript,
     required LiveTurnCallback onTurn,
     required void Function(String request, String reply) onNote,
+    required void Function(WhatsAppRequest) onWhatsApp,
+    required void Function(String, DeviceSchedule?) onSchedule,
+    required bool Function() awaitingSchedule,
     required VoiceErrorCallback onError,
   }) async {
     sessionStarts++;
     this.externalAudioConsent = externalAudioConsent;
     _onStatus = onStatus;
     _onTurn = onTurn;
+    deliverSchedule = onSchedule;
+    waiting = awaitingSchedule;
   }
 
   @override
@@ -501,6 +513,109 @@ void main() {
     expect(find.text('Consentimiento de IA revocado.'), findsOneWidget);
     expect(consentUpdates, [true, false]);
     api.close();
+  });
+
+  testWidgets('Victoria lee la agenda de Android y no confirma al cancelar', (
+    tester,
+  ) async {
+    final api = ApiClient(
+      baseUrl: 'https://test.example',
+      client: MockClient((_) async => fail('Consulta local')),
+    );
+    addTearDown(api.close);
+    final live = _FakeGeminiLiveController();
+    final voice = _FakeVoiceService();
+    const channel = MethodChannel('com.auramind.auramind_mobile/calendar');
+    final writes = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'agenda') {
+        final start = call.arguments['start'] as int;
+        return [
+          {
+            'title': 'Revisión de prueba',
+            'start': start + 60000,
+            'end': start + 120000,
+            'calendar': 'Personal',
+            'id': 1,
+          },
+        ];
+      }
+      if (call.method == 'calendars') {
+        return [
+          {'name': 'Personal', 'id': 1, 'google': true, 'account': ''},
+        ];
+      }
+      if (call.method == 'saveAppointment') {
+        writes.add(call);
+        return 42;
+      }
+      fail('Operación inesperada');
+    });
+    await tester.pumpWidget(
+      AuraMindApp(
+        auth: AuthRepository(
+          api: api,
+          tokenStore: _MemoryTokenStore()..token = 'test',
+        ),
+        chat: ChatRepository(api: api),
+        voice: voice,
+        liveVoice: live,
+        wakeWord: _FakeWakeWordController(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('Activar voz'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    const query = 'Revisa mi calendario';
+    live.deliverSchedule(query, DeviceSchedule.fromText(query)!);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('Revisión de prueba'), findsOneWidget);
+    expect(voice.spoken.last, contains('Revisión de prueba'));
+    const event = 'Agenda una reunión mañana';
+    live.deliverSchedule(event, DeviceSchedule.fromText(event)!);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(voice.spoken.last, contains('hora'));
+    expect(live.listeningStarts, 1);
+    expect(live.waiting(), isTrue);
+    live.deliverSchedule('A las tres de la tarde.', null);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(voice.spoken.last, contains('Confirmas'));
+    expect(voice.spoken.last, contains('3 de la tarde'));
+    expect(live.listeningStarts, 2);
+    live.deliverSchedule('Cancelar', null);
+    await tester.pump();
+    expect(voice.spoken.last, contains('No se guardó'));
+    expect(live.waiting(), isFalse);
+    expect(writes, isEmpty);
+    const medicine = 'Agrega una medicina';
+    live.deliverSchedule(medicine, VoiceCalendar.parse(medicine));
+    await tester.pump();
+    for (final reply in [
+      'Azul',
+      'A las siete de la mañana',
+      'Todos los días',
+    ]) {
+      expect(live.waiting(), isTrue);
+      live.deliverSchedule(reply, null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(writes, isEmpty);
+    expect(voice.spoken.last, contains('Confirmas'));
+    live.deliverSchedule('Sí', null);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(writes.single.arguments['title'], 'Medicina · Azul');
+    expect(writes.single.arguments['daily'], isTrue);
+    expect(voice.spoken.last, contains('verifiqué'));
+    expect(live.waiting(), isFalse);
   });
 
   testWidgets(

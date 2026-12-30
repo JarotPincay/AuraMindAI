@@ -11,8 +11,10 @@ import '../data/chat_repository.dart';
 import '../data/notes_repository.dart';
 import 'massive_spanish.dart';
 import 'device_schedule.dart';
+import 'voice_calendar.dart';
 import 'music_service.dart';
 import 'voice_service.dart';
+import 'whatsapp_request.dart';
 
 typedef LiveTurnCallback = void Function(
   String userMessage,
@@ -28,6 +30,9 @@ abstract interface class GeminiLiveController {
     required ValueChanged<String> onTranscript,
     required LiveTurnCallback onTurn,
     required void Function(String request, String reply) onNote,
+    required void Function(WhatsAppRequest) onWhatsApp,
+    required void Function(String, DeviceSchedule?) onSchedule,
+    required bool Function() awaitingSchedule,
     required VoiceErrorCallback onError,
   });
 
@@ -56,10 +61,14 @@ class GeminiLiveService implements GeminiLiveController {
   ValueChanged<String>? _onTranscript;
   LiveTurnCallback? _onTurn;
   void Function(String, String)? _onNote;
+  void Function(WhatsAppRequest)? _onWhatsApp;
+  void Function(String, DeviceSchedule?)? _onSchedule;
+  bool Function()? _awaitingSchedule;
   VoiceErrorCallback? _onError;
   String? _authToken;
   String? _conversationId;
   String _userTranscript = '';
+  String _literalTranscript = '';
   StringBuffer _assistantTranscript = StringBuffer();
   final BytesBuilder _pendingAudio = BytesBuilder(copy: false);
   bool _playerOpened = false;
@@ -90,6 +99,9 @@ class GeminiLiveService implements GeminiLiveController {
     required ValueChanged<String> onTranscript,
     required LiveTurnCallback onTurn,
     required void Function(String request, String reply) onNote,
+    required void Function(WhatsAppRequest) onWhatsApp,
+    required void Function(String, DeviceSchedule?) onSchedule,
+    required bool Function() awaitingSchedule,
     required VoiceErrorCallback onError,
   }) async {
     if (_disposed) throw StateError('La sesión de voz ya fue cerrada.');
@@ -97,6 +109,9 @@ class GeminiLiveService implements GeminiLiveController {
     _onTranscript = onTranscript;
     _onTurn = onTurn;
     _onNote = onNote;
+    _onWhatsApp = onWhatsApp;
+    _onSchedule = onSchedule;
+    _awaitingSchedule = awaitingSchedule;
     _onError = onError;
     _authToken = authToken;
     _conversationId = conversationId;
@@ -355,6 +370,11 @@ class GeminiLiveService implements GeminiLiveController {
       final text = inputTranscription['text'];
       if (text is String && text.trim().isNotEmpty) {
         final merged = mergeLiveTranscriptChunk(_userTranscript, text);
+        if (text.trim().startsWith(_userTranscript)) {
+          _literalTranscript = text.trim();
+        } else if (merged != _userTranscript) {
+          _literalTranscript += text;
+        }
         if (merged != _userTranscript) _limit.onWords();
         _userTranscript = merged;
         _onTranscript?.call(_userTranscript);
@@ -458,7 +478,10 @@ class GeminiLiveService implements GeminiLiveController {
       }
       if (_socket != socket) return;
       _waitingForTranscript = false;
-      final userMessage = _userTranscript.trim();
+      final userMessage = calendarTranscript(
+        _userTranscript,
+        _literalTranscript,
+      );
       if (userMessage.isEmpty) {
         _resetTurn();
         _onTranscript?.call('');
@@ -475,6 +498,23 @@ class GeminiLiveService implements GeminiLiveController {
         return;
       }
       final command = MassiveSpanish.command(userMessage);
+      final waiting = _awaitingSchedule?.call() == true;
+      final schedule = waiting
+          ? null
+          : VoiceCalendar.parse(userMessage) ?? VoiceCalendar.parse(command);
+      if (waiting || schedule != null) {
+        _resetTurn();
+        _onStatus?.call(VoiceStatus.idle);
+        _onSchedule?.call(userMessage, schedule);
+        return;
+      }
+      final share = WhatsAppRequest.parse(userMessage);
+      if (share != null) {
+        _resetTurn();
+        _onStatus?.call(VoiceStatus.idle);
+        _onWhatsApp?.call(share);
+        return;
+      }
       final note = NotesRepository.parse(command);
       if (note != null) {
         final reply = await NotesRepository(authToken).add(note);
@@ -484,21 +524,17 @@ class GeminiLiveService implements GeminiLiveController {
         _onNote?.call(userMessage, reply);
         return;
       }
-      final schedule = DeviceSchedule.fromText(command);
-      final musicCommand = schedule == null
-          ? _musicCalls.values.firstOrNull ??
-                MusicCommand.fromText(command, hasQueue: false)
-          : null;
-      final assistantMessage =
-          schedule?.chatReply ??
-          (musicCommand == null
-              ? _assistantTranscript.toString().trim()
-              : switch (musicCommand.action) {
-                  MusicAction.search => 'Buscando en YouTube.',
-                  MusicAction.next => 'Solicitaste la siguiente canción.',
-                  MusicAction.pause => 'Solicitaste pausar la música.',
-                  MusicAction.resume => 'Solicitaste reanudar la música.',
-                });
+      final musicCommand =
+          _musicCalls.values.firstOrNull ??
+          MusicCommand.fromText(command, hasQueue: false);
+      final assistantMessage = (musicCommand == null
+          ? _assistantTranscript.toString().trim()
+          : switch (musicCommand.action) {
+              MusicAction.search => 'Buscando en YouTube.',
+              MusicAction.next => 'Solicitaste la siguiente canción.',
+              MusicAction.pause => 'Solicitaste pausar la música.',
+              MusicAction.resume => 'Solicitaste reanudar la música.',
+            });
       if (assistantMessage.isEmpty) {
         await _fail('Gemini no entregó la transcripción de su respuesta.');
         return;
@@ -520,13 +556,9 @@ class GeminiLiveService implements GeminiLiveController {
           emergency: result.emergency,
           reply: result.reply,
           musicCommand: result.emergency ? null : musicCommand,
-          schedule: result.emergency ? null : schedule,
         ),
       );
-      if (result.emergency ||
-          audio.isEmpty ||
-          musicCommand != null ||
-          schedule != null) {
+      if (result.emergency || audio.isEmpty || musicCommand != null) {
         _onStatus?.call(VoiceStatus.idle);
         return;
       }
@@ -610,6 +642,7 @@ class GeminiLiveService implements GeminiLiveController {
 
   void _resetTurn() {
     _userTranscript = '';
+    _literalTranscript = '';
     _assistantTranscript = StringBuffer();
     _pendingAudio.clear();
     _processingTurn = false;
@@ -654,6 +687,22 @@ Map<String, Object?> buildGeminiLiveAudioMessage(Uint8List pcmAudio) => {
     },
   },
 };
+
+// Live can deliver fragments of a word ("calen" + "dario"). Preserve
+// explicit word boundaries when they recover a local calendar command.
+String calendarTranscript(String merged, String literal) {
+  final original = merged.trim();
+  final joined = literal.trim();
+  if (joined != original &&
+      joined.contains(' ') &&
+      original.replaceAll(RegExp(r'\s+'), '') ==
+          joined.replaceAll(RegExp(r'\s+'), '') &&
+      VoiceCalendar.parse(original) == null &&
+      VoiceCalendar.parse(joined) != null) {
+    return joined;
+  }
+  return original;
+}
 
 String mergeLiveTranscriptChunk(String current, String incoming) {
   final next = incoming.trim();

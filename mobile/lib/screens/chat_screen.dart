@@ -16,7 +16,9 @@ import '../data/expenses_repository.dart';
 import '../data/vitals_repository.dart';
 import '../models/evidence_citation.dart';
 import 'records_screen.dart';
+import 'medicines_tab.dart';
 import 'whatsapp_screen.dart';
+import '../services/whatsapp_request.dart';
 import 'music_screen.dart';
 import 'sos_screen.dart';
 import 'wake_word_calibration_screen.dart';
@@ -29,6 +31,7 @@ import '../services/music_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/device_schedule.dart';
+import '../services/voice_calendar.dart';
 import '../widgets/citation_card.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -101,6 +104,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _wakeStarting = false;
   bool _openingMicrophone = false;
   bool _scheduleDialogOpen = false;
+  VoiceCalendar? _pendingCalendar;
+  Timer? _calendarTimeout;
+
+  void _clearCalendar() {
+    _calendarTimeout?.cancel();
+    _pendingCalendar = null;
+  }
+
   VoiceStatus _voiceStatus = VoiceStatus.idle;
   String _liveTranscript = '';
   bool _emergencyDetected = false;
@@ -109,6 +120,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _clearCalendar();
     _disposing = true;
     WidgetsBinding.instance.removeObserver(this);
     _inputController.dispose();
@@ -143,6 +155,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _isForeground = false;
+      _clearCalendar();
       _liveConnected = false;
       _voiceStatus = VoiceStatus.idle;
       _wakeArmed = false;
@@ -156,6 +169,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _send() async {
     final text = _inputController.text.trim();
     if (text.isEmpty || _isSending) return;
+    final share = WhatsAppRequest.parse(text);
+    if (share != null) {
+      _inputController.clear();
+      await _openWhatsApp(share);
+      return;
+    }
     final draft = RecordDraft.parse(text);
     if (draft != null) {
       _inputController.clear();
@@ -457,6 +476,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _isForeground &&
       !_openingMicrophone &&
       !_scheduleDialogOpen &&
+      _pendingCalendar == null &&
       _voiceStatus == VoiceStatus.idle;
 
   Future<void> _armWakeWord() async {
@@ -508,7 +528,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         title: const Text('Activar la conversación por voz'),
         content: const Text(
           'Al tocar el orb, el micrófono enviará audio en vivo a Google Gemini '
-          'para entenderte y responderte con voz. AuraMind no guarda audio '
+          'para entenderte y responderte con voz. Al agendar o registrar medicinas, '
+          'el micrófono se reabre para escuchar cada respuesta. Di «cancelar» para salir. '
+          'AuraMind no guarda audio '
           'crudo; guarda las transcripciones y respuestas en tu conversación. '
           'Google procesa el audio según sus condiciones. Usa únicamente datos '
           'ficticios en esta beta.',
@@ -579,6 +601,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (mounted) setState(() => _liveTranscript = transcript);
         },
         onTurn: _handleLiveTurn,
+        awaitingSchedule: () => _pendingCalendar != null,
+        onSchedule: _onVoiceSchedule,
+        onWhatsApp: (share) {
+          if (mounted && _isForeground && _voiceMode) {
+            unawaited(_openWhatsApp(share));
+          }
+        },
         onNote: (request, reply) {
           if (!mounted || !_isForeground || !_voiceMode) return;
           _showNoteResult(request, reply);
@@ -671,6 +700,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _switchConversationMode() async {
+    _clearCalendar();
     if (_voiceMode) {
       setState(() {
         _voiceMode = false;
@@ -710,7 +740,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _openRecords([RecordDraft? draft]) async {
+  Future<void> _openRecords([
+    RecordDraft? draft,
+    bool medicines = false,
+  ]) async {
     await _pauseAudioBeforeRoute();
     if (!mounted) return;
     final vitalsRepo =
@@ -721,6 +754,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (_) => RecordsScreen(
           draft: draft,
+          openMedicines: medicines,
           token: widget.auth.token,
           vitalsRepository: vitalsRepo,
           expensesRepository: expensesRepo,
@@ -730,14 +764,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _openWhatsApp() async {
+  Future<void> _openWhatsApp([WhatsAppRequest? request]) async {
     await _pauseAudioBeforeRoute();
     if (!mounted || !_isForeground) return;
-    await Navigator.of(context)
-        .push<void>(MaterialPageRoute(builder: (_) => const WhatsAppScreen()));
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => WhatsAppScreen(request: request)),
+    );
   }
 
   Future<void> _pauseAudioBeforeRoute() async {
+    _clearCalendar();
     _musicKey.currentState?.pause();
     setState(() {
       _voiceMode = false;
@@ -779,11 +815,157 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
+  void _onVoiceSchedule(String text, DeviceSchedule? schedule) {
+    if (!mounted || !_isForeground || !_voiceMode) return;
+    setState(() {
+      _messages.add(_ChatMessage(text: text, isUser: true));
+      _liveTranscript = text;
+    });
+    if (schedule != null && schedule.kind != ScheduleKind.appointment) {
+      if (!schedule.isAgenda &&
+          !schedule.hasTime &&
+          schedule.timeChoices.isEmpty &&
+          schedule.kind != ScheduleKind.medicines) {
+        _calendarFeedback(schedule.chatReply);
+        return;
+      }
+      unawaited(_showSchedule(schedule));
+      return;
+    }
+    if (schedule != null) {
+      _pendingCalendar = VoiceCalendar(schedule, text);
+    } else {
+      _pendingCalendar?.answer(text);
+    }
+    final draft = _pendingCalendar;
+    if (draft != null) unawaited(_advanceCalendar(draft));
+  }
+
+  Future<void> _advanceCalendar(VoiceCalendar draft) async {
+    _calendarTimeout?.cancel();
+    _scheduleDialogOpen = true;
+    bool resume = false;
+    try {
+      await _stopWakeWord();
+      if (!mounted || _pendingCalendar != draft) return;
+      if (draft.cancelled || ++draft.attempts > 10) {
+        _clearCalendar();
+        _calendarFeedback('Cancelado. No se guardó el evento.');
+        return;
+      }
+      final missing = draft.missing(DateTime.now());
+      if (missing == null) {
+        draft.calendars ??= await DeviceSchedule.writableCalendars();
+        if (!mounted || _pendingCalendar != draft) return;
+        if (draft.calendars!.isEmpty) {
+          _clearCalendar();
+          _calendarFeedback(
+            'No encontré un calendario visible y editable en Android. No guardé nada.',
+          );
+          return;
+        }
+        if (draft.confirmed) {
+          _clearCalendar();
+          final id = await draft.event.saveAppointment(
+            draft.chosen!['id'] as int,
+            draft.start!,
+          );
+          if (mounted && _voiceMode && _isForeground) {
+            _calendarFeedback(
+              'Guardé y verifiqué ${draft.event.title} para el ${spokenDate(draft.start!)}${draft.daily == true ? ", con repetición diaria" : ""}.',
+              id: id,
+            );
+          }
+          return;
+        }
+      }
+      final question = missing ?? draft.calendarQuestion();
+      setState(() {
+        _liveTranscript = question;
+        _messages.add(_ChatMessage(text: question, isUser: false));
+      });
+      if (_speakReplies) {
+        bool failed = false;
+        await widget.voice.speak(
+          question,
+          onStatus: _setVoiceStatus,
+          onError: (message) {
+            failed = true;
+            _setVoiceError(message);
+          },
+        );
+        resume = !failed;
+      }
+      if (_pendingCalendar != draft || !mounted) return;
+      _calendarTimeout = Timer(const Duration(minutes: 2), () {
+        if (mounted && _pendingCalendar == draft) {
+          _clearCalendar();
+          setState(
+            () =>
+                _liveTranscript = 'Solicitud vencida. No se guardó el evento.',
+          );
+          unawaited(_armWakeWord());
+        }
+      });
+    } on PlatformException catch (error) {
+      _clearCalendar();
+      _calendarFeedback(
+        error.message ?? 'No pude verificar el calendario. Revisa la agenda antes de repetirlo.',
+      );
+    } finally {
+      _scheduleDialogOpen = false;
+      if (mounted) unawaited(_armWakeWord());
+    }
+    if (mounted &&
+        resume &&
+        _pendingCalendar == draft &&
+        _voiceMode &&
+        _isForeground &&
+        _voiceStatus != VoiceStatus.listening) {
+      await _toggleGeminiLiveListening();
+    }
+  }
+
+  void _calendarFeedback(String message, {int? id}) {
+    if (!mounted) return;
+    setState(() {
+      _messages.add(_ChatMessage(text: message, isUser: false));
+      if (_voiceMode) _liveTranscript = message;
+    });
+    _scrollToLatest();
+    if (id != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
+          action: SnackBarAction(
+            label: 'Abrir',
+            onPressed: () => openCalendarEvent(context, id),
+          ),
+        ),
+      );
+    }
+    if (_voiceMode && _isForeground && _speakReplies) {
+      unawaited(
+        widget.voice.speak(
+          message,
+          onStatus: _setVoiceStatus,
+          onError: _setVoiceError,
+        ),
+      );
+    }
+  }
+
   Future<void> _showSchedule(DeviceSchedule schedule) async {
+    if (schedule.kind == ScheduleKind.medicines) {
+      await _openRecords(null, true);
+      return;
+    }
     if (!mounted ||
         !_isForeground ||
         _scheduleDialogOpen ||
-        (!schedule.hasTime && schedule.timeChoices.isEmpty)) {
+        (!schedule.hasTime &&
+            schedule.pendingDay == null &&
+            schedule.timeChoices.isEmpty)) {
       return;
     }
     if (defaultTargetPlatform != TargetPlatform.android) {
@@ -838,8 +1020,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     } on PlatformException catch (error) {
       if (mounted) {
-        _showMusicStatus(
-          error.message ?? 'No se pudo abrir la aplicación de Android.',
+        _calendarFeedback(
+          error.message ?? 'No pude verificar la operación en Android.',
         );
       }
     } finally {
@@ -849,6 +1031,27 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<DateTime?> _chooseTime(DeviceSchedule schedule) async {
+    final day = schedule.pendingDay;
+    if (day != null) {
+      final time = await showTimePicker(
+        context: context,
+        helpText: MaterialLocalizations.of(context).formatFullDate(day),
+        initialTime: TimeOfDay.now(),
+      );
+      if (!mounted || time == null) return null;
+      final start = DateTime(
+        day.year,
+        day.month,
+        day.day,
+        time.hour,
+        time.minute,
+      );
+      if (!start.isAfter(DateTime.now())) {
+        _showMusicStatus('Esa hora ya pasó. Vuelve a pedir una hora futura.');
+        return null;
+      }
+      return start;
+    }
     final date =
         schedule.start ??
         await showDialog<DateTime>(
@@ -875,44 +1078,35 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   Future<void> _chooseCalendar(DeviceSchedule schedule) async {
     final date = await _chooseTime(schedule);
-    if (!mounted || date == null) return;
-    final calendars = await DeviceSchedule.writableCalendars();
     if (!mounted) return;
-    if (calendars.isEmpty) {
-      _showMusicStatus(
-        'Añade un calendario editable en Android para guardar citas.',
-      );
+    if (date == null) {
+      _calendarFeedback('No se guardó la cita.');
       return;
     }
-    final calendar = await showDialog<Map<Object?, Object?>>(
-      context: context,
-      builder: (context) => SimpleDialog(
-        title: Text('${schedule.title}\n${_agendaDateTime(date)} · 30 min'),
-        children: [
-          for (final option in calendars)
-            SimpleDialogOption(
-              onPressed: () => Navigator.pop(context, option),
-              child: Text(
-                'Guardar en ${option['name']}${option['account'] == '' ? '' : '\n${option['account']}'}',
-              ),
-            ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-        ],
-      ),
+    final saved = await confirmCalendar(context, schedule, date);
+    if (!mounted) return;
+    if (saved == null) {
+      _calendarFeedback('Cancelado. No se guardó el evento.');
+      return;
+    }
+    _calendarFeedback(
+      'Verifiqué “${schedule.title}” en el calendario de Android ${saved.name}, ${calendarDate(date)}.',
+      id: saved.id,
     );
-    if (!mounted || calendar == null) return;
-    await schedule.saveAppointment(calendar['id'] as int, date);
-    if (mounted) _showMusicStatus('Cita guardada en ${calendar['name']}.');
   }
 
   Future<void> _viewAgenda(DeviceSchedule schedule) async {
     final events = await schedule.loadAgenda();
     if (!mounted) return;
     final entries = <Widget>[];
+    final summary = <String>[];
     for (final event in events) {
+      if (schedule.medicine &&
+          !(event['title'] as String).startsWith(
+            DeviceSchedule.medicinePrefix,
+          )) {
+        continue;
+      }
       final allDay = event['allDay'] == true;
       final date = _agendaDate(event['start'] as int, allDay);
       final end = _agendaDate(event['end'] as int, allDay);
@@ -920,8 +1114,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           (date.isBefore(schedule.start!) && !end.isAfter(schedule.start!))) {
         continue;
       }
+      summary.add('${event["title"]}, el ${spokenDate(date, allDay: allDay)}');
       entries.add(
         ListTile(
+          onTap: () => openCalendarEvent(context, event['id'] as int),
           title: Text(event['title'] as String),
           subtitle: Text(
             '${_agendaDateTime(date, allDay: allDay)} · ${event['calendar']}',
@@ -929,6 +1125,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       );
     }
+    _calendarFeedback(
+      entries.isEmpty
+          ? '${schedule.title}. No hay ${schedule.medicine ? "tomas de AuraMind" : "eventos"} en los calendarios visibles.'
+          : '${schedule.title}. ${entries.length} ${entries.length == 1 ? "evento" : "eventos"}. ${summary.join(". ")}.',
+    );
+    if (_voiceMode) return;
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -960,11 +1162,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return allDay ? DateTime(date.year, date.month, date.day) : date;
   }
 
-  String _agendaDateTime(DateTime date, {bool allDay = false}) {
-    final time =
-        '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
-    return '${date.day}/${date.month}/${date.year} · ${allDay ? 'Todo el día' : time}';
-  }
+  String _agendaDateTime(DateTime date, {bool allDay = false}) =>
+      calendarDate(date, allDay: allDay);
 
   void _handleVoiceError(String message) {
     _setVoiceError(message);
@@ -981,6 +1180,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _handleLiveTurn(String userMessage, LiveTurnResult result) {
     if (!mounted) return;
+    if (result.emergency) _clearCalendar();
     final schedule = result.emergency ? null : result.schedule;
     final music = result.emergency || schedule != null
         ? null
@@ -1250,7 +1450,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             : 'Activar «Victoria»',
                       ),
                     ),
-                  if (_liveTranscript.isNotEmpty) ...[
+                  if (_liveTranscript.isNotEmpty &&
+                      _liveTranscript != latestReply.text) ...[
                     const SizedBox(height: 12),
                     Text(
                       _liveTranscript,
